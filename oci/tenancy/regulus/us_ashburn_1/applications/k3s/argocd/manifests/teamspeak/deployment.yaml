@@ -26,7 +26,7 @@ spec:
         - name: teamspeak
           # TS6 ainda e beta. Versao e manifest multi-arch pinados para impedir
           # que um restart atualize silenciosamente o banco persistente.
-          image: teamspeaksystems/teamspeak6-server:6.0.0-beta13.1@sha256:d845f803aecf842c2df034c959c23ff2462357bacafb3807500885c5ec170fa1
+          image: teamspeaksystems/teamspeak6-server:6.0.0-beta14@sha256:324c5a1e6d22e12b78f4342f7dbe215edcf4ca2fda6205c25ffb504e81463bc4
           imagePullPolicy: IfNotPresent
           env:
             - name: TSSERVER_LICENSE_ACCEPTED
