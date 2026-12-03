@@ -501,6 +501,119 @@ harden_ssh_crypto_hosts() {
   harden_ssh_crypto "$danebola_ip"
 }
 
+# Overlay do flannel em wireguard com PSK (ver scripts/configure-flannel-wireguard.sh).
+#
+# Ordem: server primeiro, API de pe, depois o agent. Entre os dois restarts o
+# trafego pod a pod entre nodes fica cortado (~1 min); SSH e API nao dependem do
+# overlay, entao o acesso administrativo nunca cai. Se a verificacao falhar, as
+# duas VMs voltam para vxlan sozinhas.
+FLANNEL_WG_PSK_REF="op://Lab-IAC/K3s Flannel WireGuard PSK/credential"
+
+flannel_node_step() {
+  local ip="$1" mode="$2" script_b64
+  script_b64=$(base64 -w0 "$SCRIPT_DIR/scripts/configure-flannel-wireguard.sh")
+  if [ "$mode" = rollback ]; then
+    ssh -i "$SSH_KEY" -p "$(detect_ssh_port "$ip")" $SSH_OPTS "$SSH_USER@$ip" \
+      "printf '%s' '$script_b64' | base64 --decode > /tmp/flannel-wg.sh && sudo bash /tmp/flannel-wg.sh rollback; rm -f /tmp/flannel-wg.sh"
+  else
+    # PSK por stdin: nao aparece em argumento nem aqui nem no host.
+    op read "$FLANNEL_WG_PSK_REF" | ssh -i "$SSH_KEY" -p "$(detect_ssh_port "$ip")" $SSH_OPTS "$SSH_USER@$ip" \
+      "printf '%s' '$script_b64' | base64 --decode > /tmp/flannel-wg.sh && sudo bash /tmp/flannel-wg.sh $mode; rc=\$?; rm -f /tmp/flannel-wg.sh; exit \$rc"
+  fi
+}
+
+verify_flannel_wireguard() {
+  local vm_ip="$1" danebola_ip="$2"
+  local kc="sudo k3s kubectl"
+  local s_vm="ssh -i $SSH_KEY -p $(detect_ssh_port "$vm_ip") $SSH_OPTS $SSH_USER@$vm_ip"
+  local s_db="ssh -i $SSH_KEY -p $(detect_ssh_port "$danebola_ip") $SSH_OPTS $SSH_USER@$danebola_ip"
+  local i out cidr_vm cidr_db
+
+  # 1. Os dois nodes Ready e anunciando backend wireguard.
+  for i in $(seq 1 30); do
+    out=$($s_vm "$kc get nodes -o jsonpath='{range .items[*]}{.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}:{.status.conditions[?(@.type==\"Ready\")].status} {end}'" 2>/dev/null || true)
+    [ "$out" = "wireguard:True wireguard:True " ] && break
+    sleep 10
+  done
+  if [ "$out" != "wireguard:True wireguard:True " ]; then
+    echo "ERROR: nodes nao convergiram para wireguard/Ready: '$out'"
+    return 1
+  fi
+
+  # 2. Ping DF pelo overlay nos dois sentidos, com o maior payload que cabe no
+  #    MTU do wireguard (1420 - 28 de IP/ICMP). Gateway da subnet de pods = .1.
+  cidr_vm=$($s_vm "$kc get node vm-regulus-vnic -o jsonpath='{.spec.podCIDR}'")
+  cidr_db=$($s_vm "$kc get node danebola-vnic -o jsonpath='{.spec.podCIDR}'")
+  local gw_vm="${cidr_vm%.0/24}.1" gw_db="${cidr_db%.0/24}.1"
+  for i in $(seq 1 12); do
+    if $s_vm "ping -c2 -W2 -M do -s 1392 $gw_db >/dev/null" && \
+       $s_db "ping -c2 -W2 -M do -s 1392 $gw_vm >/dev/null"; then
+      break
+    fi
+    [ "$i" = 12 ] && { echo "ERROR: overlay nao passa trafego entre os nodes."; return 1; }
+    sleep 5
+  done
+
+  # 3. O tunel usa o PSK (nenhum peer com '(none)') e fez handshake.
+  local h
+  for h in "$s_vm" "$s_db"; do
+    out=$($h "sudo wg show flannel-wg preshared-keys; echo ---; sudo wg show flannel-wg latest-handshakes; echo ---; ip -o link show flannel.1 2>/dev/null | wc -l")
+    case "$out" in
+      *"(none)"*) echo "ERROR: peer sem PSK."; return 1 ;;
+    esac
+    if ! printf '%s\n' "$out" | awk '/---/{s++;next} s==1 && $2>0{ok=1} END{exit !ok}'; then
+      echo "ERROR: sem handshake no flannel-wg."; return 1
+    fi
+    if [ "$(printf '%s\n' "$out" | tail -1)" != 0 ]; then
+      echo "ERROR: flannel.1 (vxlan) ainda existe."; return 1
+    fi
+  done
+  echo "OK: overlay em wireguard com PSK nos dois nodes; ping DF 1392 nos dois sentidos."
+}
+
+configure_flannel_wireguard() {
+  local vm_ip danebola_ip psk_len
+  vm_ip=$( (cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip) )
+  danebola_ip=$(get_danebola_ip)
+  if [ -z "${vm_ip:-}" ] || [ -z "${danebola_ip:-}" ]; then
+    echo "ERROR: IP da vm-regulus ou da danebola indisponivel; as units tem state?"
+    exit 1
+  fi
+  # Preflight antes de qualquer mudanca: o PSK precisa estar legivel.
+  psk_len=$(op read "$FLANNEL_WG_PSK_REF" | base64 -d 2>/dev/null | wc -c)
+  if [ "$psk_len" != 32 ]; then
+    echo "ERROR: nao consegui ler um PSK valido em $FLANNEL_WG_PSK_REF."
+    exit 1
+  fi
+
+  echo "==> vm-regulus: flannel -> wireguard..."
+  if ! flannel_node_step "$vm_ip" server; then
+    echo "ERROR: falhou na vm-regulus; revertendo."
+    flannel_node_step "$vm_ip" rollback || true
+    return 1
+  fi
+  local i
+  for i in $(seq 1 30); do
+    ssh -i "$SSH_KEY" -p "$(detect_ssh_port "$vm_ip")" $SSH_OPTS "$SSH_USER@$vm_ip" \
+      "sudo k3s kubectl get --raw /readyz >/dev/null 2>&1" && break
+    sleep 5
+  done
+  echo "==> danebola: flannel -> wireguard..."
+  if ! flannel_node_step "$danebola_ip" agent; then
+    echo "ERROR: falhou na danebola; revertendo as duas."
+    flannel_node_step "$danebola_ip" rollback || true
+    flannel_node_step "$vm_ip" rollback || true
+    return 1
+  fi
+
+  if ! verify_flannel_wireguard "$vm_ip" "$danebola_ip"; then
+    echo "==> Verificacao falhou; voltando as duas VMs para vxlan..."
+    flannel_node_step "$danebola_ip" rollback || true
+    flannel_node_step "$vm_ip" rollback || true
+    return 1
+  fi
+}
+
 wait_for_k3s() {
   local vm_ip
   vm_ip=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip)
@@ -889,10 +1002,12 @@ destroy() {
 }
 
 usage() {
-  echo "Usage: $0 [--use-mercurio-key] [deploy|configure-hosts|ssh-crypto|helms-only|verify|destroy]"
+  echo "Usage: $0 [--use-mercurio-key] [deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy]"
   echo ""
   echo "  ssh-crypto          exige KEX pos-quantico e host key ed25519 no sshd das"
   echo "                       duas VMs, sem reprovisionar nada."
+  echo "  flannel-wireguard   troca o overlay de vxlan para wireguard com PSK"
+  echo "                       (reinicia o k3s dos dois nodes; reverte se falhar)."
   echo ""
   echo "  --use-mercurio-key  usa a chave dedicada do Mercurio; sem a flag,"
   echo "                       usa a chave pessoal do operador (padrao)."
@@ -917,7 +1032,7 @@ for arg in "$@"; do
       fi
       export K3S_ONEPASSWORD_SERVICE_ACCOUNT_TOKEN="$OP_SERVICE_ACCOUNT_TOKEN"
       ;;
-    deploy|configure-hosts|ssh-crypto|helms-only|verify|destroy)
+    deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy)
       if [ "$MODE_SET" = true ]; then
         echo "ERROR: informe apenas um modo de execucao."
         usage
@@ -961,6 +1076,9 @@ case "$MODE" in
     # colocar as 2 replicas de cada volume. Se ele subir com 1 node, os volumes
     # nascem degradados e so reconciliam depois.
     join_agent "$VM_IP" "$DANEBOLA_IP"
+    # Overlay cifrado antes de qualquer workload: nada de pod falando em claro
+    # entre os nodes nem por um instante.
+    configure_flannel_wireguard
 
     fetch_kubeconfig "$VM_IP"
     deploy_helms
@@ -991,6 +1109,11 @@ case "$MODE" in
     preflight_check
     prepare_ssh_key
     harden_ssh_crypto_hosts
+    ;;
+  flannel-wireguard)
+    preflight_check
+    prepare_ssh_key
+    configure_flannel_wireguard
     ;;
   helms-only)
     preflight_check
