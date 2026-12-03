@@ -66,48 +66,9 @@ resource "cloudflare_record" "teamspeak" {
   ttl     = 1
 }
 
-# O Kubernetes MCP é público somente através do proxy Cloudflare. O app não
-# possui política de identidade humana: aceita exclusivamente o Service Token
-# dedicado que será armazenado no 1Password e cadastrado no Rakazo.
-resource "cloudflare_zero_trust_access_application" "kubernetes_mcp" {
-  account_id                = var.cloudflare_account_id
-  name                      = "Rakazo Kubernetes MCP"
-  domain                    = "k8s-mcp.vinny.dev.br"
-  type                      = "self_hosted"
-  session_duration          = "24h"
-  service_auth_401_redirect = true
-  app_launcher_visible      = false
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
-resource "cloudflare_zero_trust_access_service_token" "rakazo_kubernetes_mcp" {
-  account_id = var.cloudflare_account_id
-  name       = "Rakazo Kubernetes MCP"
-  duration   = "8760h"
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
-resource "cloudflare_zero_trust_access_policy" "rakazo_kubernetes_mcp" {
-  account_id     = var.cloudflare_account_id
-  application_id = cloudflare_zero_trust_access_application.kubernetes_mcp.id
-  name           = "Rakazo service token only"
-  precedence     = 1
-  decision       = "non_identity"
-
-  include {
-    service_token = [cloudflare_zero_trust_access_service_token.rakazo_kubernetes_mcp.id]
-  }
-}
-
 # A zona usa SSL Flexible globalmente. Este ruleset já existia no painel;
-# importamo-lo para preservar sua regra legada e aplicar Full (strict) somente
-# ao hostname do Kubernetes MCP.
+# importamo-lo para preservar sua regra legada e aplicar Full (strict) aos
+# hosts servidos pelo k3s.
 resource "cloudflare_ruleset" "http_config_settings" {
   zone_id     = var.zone_id
   name        = "default"
@@ -124,18 +85,6 @@ resource "cloudflare_ruleset" "http_config_settings" {
 
     action_parameters {
       ssl = "full"
-    }
-  }
-
-  rules {
-    action      = "set_config"
-    description = "Kubernetes MCP origin TLS"
-    enabled     = true
-    expression  = "(http.host eq \"k8s-mcp.vinny.dev.br\")"
-    ref         = "kubernetes-mcp-full-strict"
-
-    action_parameters {
-      ssl = "strict"
     }
   }
 
@@ -159,16 +108,6 @@ resource "cloudflare_ruleset" "http_config_settings" {
       ssl = "strict"
     }
   }
-}
-
-output "kubernetes_mcp_access_client_id" {
-  value     = cloudflare_zero_trust_access_service_token.rakazo_kubernetes_mcp.client_id
-  sensitive = true
-}
-
-output "kubernetes_mcp_access_client_secret" {
-  value     = cloudflare_zero_trust_access_service_token.rakazo_kubernetes_mcp.client_secret
-  sensitive = true
 }
 
 output "k3s_ip" {
