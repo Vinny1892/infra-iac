@@ -344,6 +344,8 @@ O script `pre-destroy.sh` é chamado automaticamente pelo `destroy` e limpa:
 
 **Traefik** usa DaemonSet com `hostPort: 80/443` + service `LoadBalancer` (MetalLB publica o IP no Ingress status para o external-dns). Não usa redirect HTTP→HTTPS (incompatível com Cloudflare proxy Flexible SSL).
 
+**TLS do origin: pós-quântico obrigatório, e nada de Flexible para host do k3s.** A zona segue em Flexible globalmente (outros hosts dependem disso), mas o ruleset `http_config_settings` da unit `k3s/dns` põe em Full (strict) cada host servido pelo Traefik. Host novo no k3s **entra na lista** `k3s-origin-full-strict`; sem isso o Cloudflare fala HTTP puro com o origin pela internet. O Traefik tem a TLSOption `default` (em `argocd/values/traefik.yaml`) só com TLS 1.3 e grupos ML-KEM (`X25519MLKEM768`, `SecP384r1MLKEM1024`, `SecP256r1MLKEM768`): cliente que só oferece X25519/P-256 toma handshake failure. O Cloudflare negocia `X25519MLKEM768` com o origin. Cliente direto com OpenSSL < 3.5 (o mercurio, Ubuntu 24.04) não conecta direto no Traefik: tem de passar pelo Cloudflare. Para testar de fora, use um cliente Go ≥ 1.26 forçando a curva; `openssl s_client` 3.0 não fala ML-KEM.
+
 ### Mercúrio — a VM de administração (ex-Hermes)
 
 **O Hermes passou a se chamar `mercurio`.** O nome antigo ainda aparece na
