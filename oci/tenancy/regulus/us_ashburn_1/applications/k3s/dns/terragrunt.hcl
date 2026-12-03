@@ -138,6 +138,27 @@ resource "cloudflare_ruleset" "http_config_settings" {
       ssl = "strict"
     }
   }
+
+  # Flexible faz o Cloudflare falar HTTP puro com o origin: o trecho
+  # Cloudflare -> regulus atravessa a internet sem cifra nenhuma (senha de
+  # login, bearer token, tudo). Full (strict) para todo host servido pelo
+  # Traefik do k3s, que tem certificado válido do cert-manager para cada um.
+  # E o Traefik só aceita TLS 1.3 com ML-KEM (TLSOption default em
+  # argocd/values/traefik.yaml), então esse trecho passa a ser pós-quântico.
+  #
+  # Host novo no k3s entra nesta lista. Host fora do k3s NÃO entra: sem
+  # certificado válido no origin, strict responde 526.
+  rules {
+    action      = "set_config"
+    description = "k3s origin TLS (strict + PQC no Traefik)"
+    enabled     = true
+    expression  = "(http.host in {\"bot.vinny.dev.br\" \"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\"})"
+    ref         = "k3s-origin-full-strict"
+
+    action_parameters {
+      ssl = "strict"
+    }
+  }
 }
 
 output "kubernetes_mcp_access_client_id" {

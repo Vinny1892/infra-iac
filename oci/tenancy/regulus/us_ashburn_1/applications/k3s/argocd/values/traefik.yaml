@@ -46,3 +46,26 @@ providers:
 
 log:
   level: INFO
+
+# TLS pós-quântico obrigatório no Traefik (TLSOption `default`, vale para todo
+# Ingress e IngressRoute que não pedir outra).
+#
+# Só TLS 1.3 e só grupos com ML-KEM: X25519MLKEM768, SecP384r1MLKEM1024 e
+# SecP256r1MLKEM768. Cliente que oferecer apenas troca de chaves clássica
+# (X25519, P-256) toma handshake failure. Não existe ML-KEM "puro" em nenhum
+# cliente que fala com este Traefik (browser, Cloudflare, OpenSSH), então o
+# máximo alcançável é ML-KEM obrigatório combinado com uma curva clássica.
+#
+# Quem fala com o origin é o Cloudflare, que já negocia X25519MLKEM768 com o
+# origin (Automatic key exchange). Clientes diretos com OpenSSL < 3.5 — o
+# mercurio, em Ubuntu 24.04, é um deles — não conectam direto aqui; passem
+# pelo Cloudflare.
+#
+# Certificado continua ECDSA/RSA: não há assinatura pós-quântica na WebPKI.
+tlsOptions:
+  default:
+    minVersion: VersionTLS13
+    curvePreferences:
+      - X25519MLKEM768
+      - SecP384r1MLKEM1024
+      - SecP256r1MLKEM768
