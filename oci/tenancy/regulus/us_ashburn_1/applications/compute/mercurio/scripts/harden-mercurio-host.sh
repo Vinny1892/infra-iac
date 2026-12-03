@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Endurecimento pos-boot do mercurio. Roda COMO ROOT no proprio mercurio:
+#
+#   ssh -p 62222 ubuntu@150.136.205.234 'sudo bash -s' < harden-mercurio-host.sh
+#
+# Existe porque o agente que vive no mercurio NAO tem root nele (o container
+# roda com no-new-privileges), e o user_data da instancia nao pode mudar:
+# metadata nova forca REPLACEMENT na OCI e apagaria o /opt/data.
+#
+# Faz duas coisas, as duas idempotentes:
+#   1. sshd so com KEX pos-quantico (sntrup761x25519) e host key ed25519 — o
+#      mesmo drop-in que o `deploy.sh ssh-crypto` poe na regulus e na danebola;
+#   2. remove pins obsoletos de *.vinny.dev.br no /etc/hosts. O de
+#      grafana-mcp apontava para um IP privado antigo da regulus e deixava o MCP
+#      do Grafana inacessivel; alem disso, o Traefik agora so aceita ML-KEM, que
+#      o OpenSSL 3.0 daqui nao fala, entao o caminho tem de ser pelo Cloudflare.
+#
+# A validacao do sshd e local e nao precisa de chave: a troca de chaves
+# acontece antes da autenticacao, entao "Permission denied" prova que o KEX
+# pos-quantico passou e "no matching key exchange method" prova que o
+# classico foi recusado. Dead man's switch de 3 min como nos outros hosts.
+set -euo pipefail
+
+PQ_KEX="sntrup761x25519-sha512@openssh.com"
+DROPIN=/etc/ssh/sshd_config.d/10-pqc.conf
+PORT=$(sshd -T | awk '/^port /{print $2; exit}')
+# Com ssh.socket a porta real vem do socket, nao do sshd_config.
+if systemctl is-active --quiet ssh.socket; then
+  PORT=$(systemctl show ssh.socket -p Listen --value | grep -o '0.0.0.0:[0-9]*' | head -1 | cut -d: -f2)
+fi
+
+echo "==> /etc/hosts"
+if grep -qE '^[^#].*\.vinny\.dev\.br' /etc/hosts; then
+  cp -a /etc/hosts "/etc/hosts.bak.$(date +%Y%m%d%H%M%S)"
+  sed -i -E '/^[^#].*\.vinny\.dev\.br/d' /etc/hosts
+  echo "  pins de *.vinny.dev.br removidos (backup ao lado)."
+else
+  echo "  nenhum pin de *.vinny.dev.br."
+fi
+
+echo "==> sshd (porta $PORT)"
+systemd-run --unit=mercurio-pqc-rollback --on-active=180 \
+  /bin/sh -c "rm -f $DROPIN; systemctl restart ssh" >/dev/null
+printf '%s\n' \
+  "KexAlgorithms $PQ_KEX" \
+  "HostKey /etc/ssh/ssh_host_ed25519_key" \
+  "HostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com" \
+  > "$DROPIN"
+sshd -t
+systemctl restart ssh
+sleep 2
+
+O="-p $PORT -o BatchMode=yes -o LogLevel=INFO -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o PreferredAuthentications=none"
+pos=$(ssh $O -o KexAlgorithms="$PQ_KEX" nobody@127.0.0.1 true 2>&1 || true)
+neg=$(ssh $O -o KexAlgorithms=curve25519-sha256 nobody@127.0.0.1 true 2>&1 || true)
+case "$pos" in *"Permission denied"*) ;; *) echo "ERROR: KEX pos-quantico nao passou: $pos"; echo "rollback em ate 3 min."; exit 1;; esac
+case "$neg" in *"no matching key exchange method"*) ;; *) echo "ERROR: KEX classico ainda aceito."; echo "rollback em ate 3 min."; exit 1;; esac
+
+systemctl stop mercurio-pqc-rollback.timer 2>/dev/null || true
+systemctl reset-failed mercurio-pqc-rollback.timer 2>/dev/null || true
+echo "OK: sshd do mercurio so aceita $PQ_KEX, host key ed25519."
