@@ -408,6 +408,8 @@ A tenancy não tem mais IP residencial fixo, então `ssh_allowed_cidr` da unit `
 - `PasswordAuthentication no` + `PermitRootLogin no` via drop-in `/etc/ssh/sshd_config.d/99-regulus.conf`;
 - Cowrie ocupando a 22 como sensor.
 
+**Criptografia pós-quântica no sshd: `bash deploy.sh ssh-crypto`.** O drop-in `/etc/ssh/sshd_config.d/10-pqc.conf` restringe o KEX a `sntrup761x25519-sha512@openssh.com` (o único pós-quântico do OpenSSH 9.6) e a host key a ed25519. Cliente sem sntrup761 (OpenSSH < 8.5, Go `x/crypto/ssh`, muitos apps de celular) não conecta mais. O nome começa com `10-` porque no sshd vale o primeiro valor lido. O modo usa o mesmo protocolo do `harden_ssh_port` (dead man's switch de 3 min, validação de fora positiva e negativa) e também roda no fim do `deploy`. Ao migrar as VMs para OpenSSH ≥ 9.9, troque para `mlkem768x25519-sha256`.
+
 Porta alta é ofuscação, não controle de acesso: ela corta varredura automatizada, não alvo dirigido. Quem protege de fato é a autenticação só por chave.
 
 #### A VM nasce na 22; quem troca a porta é o deploy.sh
