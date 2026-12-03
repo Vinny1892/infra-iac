@@ -467,8 +467,13 @@ REMOTE
   fi
   # O negativo prova que a mudanca vale: KEX classico tem de ser recusado.
   # Captura a saida antes de avaliar (sem pipe com grep -q sob pipefail).
+  #
+  # O LogLevel=INFO vem ANTES do $SSH_OPTS de proposito: o SSH_OPTS traz
+  # LogLevel=ERROR, que engole o "no matching key exchange method", e no ssh
+  # vale o primeiro -o lido. Sem isso o negativo sempre reprova — inclusive com
+  # o sshd corretamente endurecido, que foi como a primeira execucao falhou.
   local neg
-  neg=$(ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS -o KexAlgorithms=curve25519-sha256 \
+  neg=$(ssh -o LogLevel=INFO -i "$SSH_KEY" -p "$port" $SSH_OPTS -o KexAlgorithms=curve25519-sha256 \
         "$SSH_USER@$vm_ip" true 2>&1 || true)
   case "$neg" in
     *"no matching key exchange method"*) ;;
