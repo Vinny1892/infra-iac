@@ -510,14 +510,18 @@ harden_ssh_crypto_hosts() {
 FLANNEL_WG_PSK_REF="op://Lab-IAC/K3s Flannel WireGuard PSK/credential"
 
 flannel_node_step() {
-  local ip="$1" mode="$2" script_b64
+  local ip="$1" mode="$2" script_b64 port
   script_b64=$(base64 -w0 "$SCRIPT_DIR/scripts/configure-flannel-wireguard.sh")
+  # A porta e descoberta ANTES da pipe do PSK: o detect_ssh_port abre SSH
+  # proprio, e dentro de $(...) na pipe ele herdava o stdin e comia o PSK —
+  # o script remoto recebia vazio. Foi como a primeira execucao abortou.
+  port=$(detect_ssh_port "$ip" </dev/null)
   if [ "$mode" = rollback ]; then
-    ssh -i "$SSH_KEY" -p "$(detect_ssh_port "$ip")" $SSH_OPTS "$SSH_USER@$ip" \
+    ssh -n -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$ip" \
       "printf '%s' '$script_b64' | base64 --decode > /tmp/flannel-wg.sh && sudo bash /tmp/flannel-wg.sh rollback; rm -f /tmp/flannel-wg.sh"
   else
     # PSK por stdin: nao aparece em argumento nem aqui nem no host.
-    op read "$FLANNEL_WG_PSK_REF" | ssh -i "$SSH_KEY" -p "$(detect_ssh_port "$ip")" $SSH_OPTS "$SSH_USER@$ip" \
+    op read "$FLANNEL_WG_PSK_REF" | ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$ip" \
       "printf '%s' '$script_b64' | base64 --decode > /tmp/flannel-wg.sh && sudo bash /tmp/flannel-wg.sh $mode; rc=\$?; rm -f /tmp/flannel-wg.sh; exit \$rc"
   fi
 }
