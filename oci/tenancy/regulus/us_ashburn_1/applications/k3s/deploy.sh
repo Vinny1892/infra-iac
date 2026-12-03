@@ -407,6 +407,95 @@ REMOTE
   echo "SSH na porta $HARDENED_SSH_PORT confirmado; a 22 esta livre para o honeypot."
 }
 
+# Troca de chaves pos-quantica obrigatoria no sshd e host key so ed25519.
+#
+# O OpenSSH 9.6 do Ubuntu 24.04 tem um unico KEX pos-quantico,
+# sntrup761x25519-sha512@openssh.com (NTRU Prime + X25519). Ele ja e o
+# preferido por padrao, mas o sshd ainda aceita curve25519/ECDH/DH se o cliente
+# pedir — e trafego gravado hoje com KEX classico e o alvo de "coletar agora,
+# decifrar depois". Aqui o sshd passa a aceitar SO o pos-quantico: cliente sem
+# sntrup761 (OpenSSH < 8.5, Go x/crypto/ssh, varios apps de celular) fica de
+# fora. mlkem768x25519-sha256 so existe a partir do OpenSSH 9.9; entra quando
+# as VMs forem para o Ubuntu 26.04.
+#
+# A host key RSA sai: so ed25519 continua. Autenticacao de usuario nao muda
+# (OpenSSH ainda nao tem assinatura pos-quantica).
+#
+# O drop-in chama 10-pqc.conf porque no sshd vale o PRIMEIRO valor lido, e os
+# drop-ins entram em ordem lexica antes do sshd_config principal.
+#
+# Mesmo protocolo do harden_ssh_port: dead man's switch armado antes, validacao
+# de fora (positiva E negativa), so entao o timer e desarmado.
+harden_ssh_crypto() {
+  local vm_ip="$1"
+  local port
+  port=$(detect_ssh_port "$vm_ip")
+  local ssh_base="ssh -i $SSH_KEY -p $port $SSH_OPTS $SSH_USER@$vm_ip"
+  local pq_kex="sntrup761x25519-sha512@openssh.com"
+
+  echo "==> $vm_ip: armando rollback automatico do KEX (3 min)..."
+  $ssh_base "sudo systemd-run --unit=ssh-pqc-rollback --on-active=180 \
+    /bin/sh -c 'rm -f /etc/ssh/sshd_config.d/10-pqc.conf; systemctl restart ssh'" \
+    || { echo "ERROR: nao foi possivel armar o rollback; nada foi alterado."; return 1; }
+
+  echo "==> $vm_ip: exigindo KEX pos-quantico no sshd..."
+  $ssh_base "sudo bash -s" <<REMOTE
+set -euo pipefail
+printf '%s\n' \
+  "KexAlgorithms $pq_kex" \
+  "HostKey /etc/ssh/ssh_host_ed25519_key" \
+  "HostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com" \
+  > /etc/ssh/sshd_config.d/10-pqc.conf
+sshd -t
+[ "\$(sshd -T | awk '/^kexalgorithms /{print \$2}')" = "$pq_kex" ]
+systemctl restart ssh
+REMOTE
+
+  echo "==> $vm_ip: validando de fora (positivo e negativo)..."
+  local ok=false i
+  for i in $(seq 1 6); do
+    if ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS -o KexAlgorithms="$pq_kex" \
+        "$SSH_USER@$vm_ip" true 2>/dev/null; then
+      ok=true
+      break
+    fi
+    sleep 5
+  done
+  if [ "$ok" = false ]; then
+    echo "ERROR: $vm_ip nao aceitou SSH com $pq_kex. O rollback na VM desfaz em ate 3 min."
+    return 1
+  fi
+  # O negativo prova que a mudanca vale: KEX classico tem de ser recusado.
+  # Captura a saida antes de avaliar (sem pipe com grep -q sob pipefail).
+  local neg
+  neg=$(ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS -o KexAlgorithms=curve25519-sha256 \
+        "$SSH_USER@$vm_ip" true 2>&1 || true)
+  case "$neg" in
+    *"no matching key exchange method"*) ;;
+    *)
+      echo "ERROR: $vm_ip ainda aceita KEX classico. O rollback na VM desfaz em ate 3 min."
+      return 1
+      ;;
+  esac
+
+  $ssh_base "sudo systemctl stop ssh-pqc-rollback.timer 2>/dev/null; sudo systemctl reset-failed ssh-pqc-rollback.timer 2>/dev/null; true" \
+    || echo "  AVISO: nao foi possivel desarmar o timer; o KEX volta ao padrao em ate 3 min."
+  echo "OK: $vm_ip so aceita $pq_kex, host key ed25519."
+}
+
+harden_ssh_crypto_hosts() {
+  local vm_ip danebola_ip
+  vm_ip=$( (cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip) )
+  danebola_ip=$(get_danebola_ip)
+  if [ -z "${vm_ip:-}" ] || [ -z "${danebola_ip:-}" ]; then
+    echo "ERROR: IP da vm-regulus ou da danebola indisponivel; as units tem state?"
+    exit 1
+  fi
+  # Uma VM por vez: se a primeira falhar, a segunda nem e tocada.
+  harden_ssh_crypto "$vm_ip"
+  harden_ssh_crypto "$danebola_ip"
+}
+
 wait_for_k3s() {
   local vm_ip
   vm_ip=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip)
@@ -795,7 +884,10 @@ destroy() {
 }
 
 usage() {
-  echo "Usage: $0 [--use-mercurio-key] [deploy|configure-hosts|helms-only|verify|destroy]"
+  echo "Usage: $0 [--use-mercurio-key] [deploy|configure-hosts|ssh-crypto|helms-only|verify|destroy]"
+  echo ""
+  echo "  ssh-crypto          exige KEX pos-quantico e host key ed25519 no sshd das"
+  echo "                       duas VMs, sem reprovisionar nada."
   echo ""
   echo "  --use-mercurio-key  usa a chave dedicada do Mercurio; sem a flag,"
   echo "                       usa a chave pessoal do operador (padrao)."
@@ -820,7 +912,7 @@ for arg in "$@"; do
       fi
       export K3S_ONEPASSWORD_SERVICE_ACCOUNT_TOKEN="$OP_SERVICE_ACCOUNT_TOKEN"
       ;;
-    deploy|configure-hosts|helms-only|verify|destroy)
+    deploy|configure-hosts|ssh-crypto|helms-only|verify|destroy)
       if [ "$MODE_SET" = true ]; then
         echo "ERROR: informe apenas um modo de execucao."
         usage
@@ -880,6 +972,8 @@ case "$MODE" in
     # esta na porta alta.
     harden_ssh_port "$VM_IP"
     harden_ssh_port "$DANEBOLA_IP"
+    harden_ssh_crypto "$VM_IP"
+    harden_ssh_crypto "$DANEBOLA_IP"
     deploy_root_app
     verify
     ;;
@@ -887,6 +981,11 @@ case "$MODE" in
     preflight_check
     prepare_ssh_key
     configure_hosts
+    ;;
+  ssh-crypto)
+    preflight_check
+    prepare_ssh_key
+    harden_ssh_crypto_hosts
     ;;
   helms-only)
     preflight_check
