@@ -152,7 +152,7 @@ resource "cloudflare_ruleset" "http_config_settings" {
     action      = "set_config"
     description = "k3s origin TLS (strict + PQC no Traefik)"
     enabled     = true
-    expression  = "(http.host in {\"bot.vinny.dev.br\" \"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\"})"
+    expression  = "(http.host in {\"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\"})"
     ref         = "k3s-origin-full-strict"
 
     action_parameters {
