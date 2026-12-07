@@ -48,6 +48,12 @@ spec:
             # LLM por sessao encerrada, na cota da assinatura OpenAI (OAuth).
             - name: AI_MEMORY_CONSOLIDATE_ON_SESSION_END
               value: "true"
+            # Com usuario humano (login /web) e bind 0.0.0.0, o 3.4.7 recusa
+            # subir sem cookie Secure. O /web so e servido por HTTPS
+            # (Cloudflare strict -> Traefik), entao Secure e o correto. Sem
+            # isto o pod entra em CrashLoopBackOff no primeiro restart.
+            - name: AI_MEMORY_AUTH__SECURE_COOKIE
+              value: "true"
           volumeMounts:
             - name: data
               mountPath: /data
