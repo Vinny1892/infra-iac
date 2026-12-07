@@ -42,6 +42,12 @@ spec:
               value: openai-oauth
             - name: AI_MEMORY_LLM_MODEL
               value: gpt-5.6-sol
+            # Sem isto o fim de sessao so grava o resumo por regra (notes);
+            # com isto a LLM consolida a sessao em concepts/, decisions/ e
+            # gotchas/. Opt-in upstream (default false). Custo: uma chamada
+            # LLM por sessao encerrada, na cota da assinatura OpenAI (OAuth).
+            - name: AI_MEMORY_CONSOLIDATE_ON_SESSION_END
+              value: "true"
           volumeMounts:
             - name: data
               mountPath: /data
