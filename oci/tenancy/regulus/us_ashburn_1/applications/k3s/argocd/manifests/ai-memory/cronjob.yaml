@@ -4,7 +4,7 @@ metadata:
   name: ai-memory-backup
   namespace: ai-memory
 spec:
-  schedule: "0 4 * * *"
+  schedule: "45 19 8 12 *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
