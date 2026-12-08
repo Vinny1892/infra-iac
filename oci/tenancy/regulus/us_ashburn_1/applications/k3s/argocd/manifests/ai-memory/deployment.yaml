@@ -50,6 +50,11 @@ spec:
             # com isto a LLM consolida a sessao em concepts/, decisions/ e
             # gotchas/. Opt-in upstream (default false). Custo: uma chamada
             # LLM por sessao encerrada, na cota da assinatura OpenAI (OAuth).
+            - name: AI_MEMORY_AUTH__TOKEN_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: ai-memory-pepper
+                  key: pepper
             - name: GEMINI_API_KEY
               valueFrom:
                 secretKeyRef:
