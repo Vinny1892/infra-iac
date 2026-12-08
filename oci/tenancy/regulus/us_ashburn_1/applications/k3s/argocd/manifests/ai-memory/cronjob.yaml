@@ -92,11 +92,9 @@ spec:
                   --bucket backup-longhorn-k3s --prefix ai-memory/daily/
                   --query 'sort_by(Contents,&LastModified)[:-7].Key'
                   --output text) &&
-                  for old_key in $old_keys; do
-                    [ "$old_key" = "None" ] ||
-                    aws s3api delete-object --bucket backup-longhorn-k3s
-                    --key "$old_key" >/dev/null;
-                  done
+                  for old_key in $old_keys; do [ "$old_key" = "None" ] ||
+                  aws s3api delete-object --bucket backup-longhorn-k3s
+                  --key "$old_key" >/dev/null; done
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:
