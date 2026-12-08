@@ -47,6 +47,16 @@ spec:
                   }
                   trap cleanup EXIT INT TERM
 
+                  # Com o servidor pausado (replicas: 0) nao ha pod para o rcon
+                  # e o mundo nao muda; o ultimo backup ja e o estado final.
+                  # Sair com sucesso evita um Job vermelho diario que esconde
+                  # falhas reais. Ao retomar o servidor, o backup volta sozinho.
+                  replicas="$(kubectl -n minecraft get deploy minecraft -o jsonpath='{.spec.replicas}')"
+                  if [ "$replicas" = "0" ]; then
+                    echo "Minecraft pausado (replicas=0); nada novo para salvar."
+                    exit 0
+                  fi
+
                   # O controller pode levar alguns minutos para reconectar o
                   # BackupTarget após um restart. Nao falhe o backup diario
                   # imediatamente enquanto essa reconciliacao esta em curso.
