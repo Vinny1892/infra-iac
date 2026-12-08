@@ -25,10 +25,6 @@ spec:
       containers:
         - name: ai-memory
           image: docker.io/akitaonrails/ai-memory:3.4.7
-          # Mesmo comando da imagem, com o config.toml versionado (ConfigMap).
-          command: ["/usr/bin/tini", "--", "/usr/local/bin/ai-memory"]
-          args: ["serve", "--transport", "http", "--bind", "0.0.0.0:49374", "--enable-web",
-                 "--config", "/etc/ai-memory/config.toml"]
           ports:
             - name: http
               containerPort: 49374
@@ -50,11 +46,6 @@ spec:
             # com isto a LLM consolida a sessao em concepts/, decisions/ e
             # gotchas/. Opt-in upstream (default false). Custo: uma chamada
             # LLM por sessao encerrada, na cota da assinatura OpenAI (OAuth).
-            - name: GEMINI_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: ai-memory-gemini
-                  key: api-key
             - name: AI_MEMORY_CONSOLIDATE_ON_SESSION_END
               value: "true"
             # Com usuario humano (login /web) e bind 0.0.0.0, o 3.4.7 recusa
@@ -68,9 +59,6 @@ spec:
               mountPath: /data
             - name: backups
               mountPath: /backups
-            - name: config
-              mountPath: /etc/ai-memory
-              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -105,6 +93,3 @@ spec:
         - name: backups
           persistentVolumeClaim:
             claimName: ai-memory-backups
-        - name: config
-          configMap:
-            name: ai-memory-config
