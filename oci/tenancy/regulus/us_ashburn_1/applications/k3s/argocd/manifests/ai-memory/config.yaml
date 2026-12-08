@@ -62,6 +62,13 @@ data:
     [routing]
     mid_session = "follow-cwd"
 
+    # Servidor multiusuario: habilita um perfil compartilhado entre todos os
+    # workspaces/projetos. Em ai-memory 3.4.7, `share` e enum; "global" grava
+    # em default/_global/profile/ e permite scope = "profile".
+    [profile]
+    enabled = true
+    share = "global"
+
     [auth]
     secure_cookie = true
     # token_pepper vem de AI_MEMORY_AUTH__TOKEN_PEPPER (1Password), nunca do git.
