@@ -17,7 +17,7 @@ spec:
       annotations:
         # O servidor le config.toml apenas no startup. Mudar este valor junto
         # com o ConfigMap força rollout declarativo pelo ArgoCD.
-        ai-memory.vinny.dev.br/config-revision: "2026-12-08-profile-global"
+        ai-memory.vinny.dev.br/config-revision: "2026-12-08-profile-user"
     spec:
       securityContext:
         runAsUser: 1000
