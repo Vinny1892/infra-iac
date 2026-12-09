@@ -11,6 +11,10 @@ spec:
   jobTemplate:
     spec:
       template:
+        metadata:
+          # Seletor da NetworkPolicy: so este pod chama o servidor pela rede.
+          labels:
+            app: ai-memory-backup
         spec:
           restartPolicy: OnFailure
           affinity:
