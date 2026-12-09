@@ -1,0 +1,335 @@
+//go:build unit
+
+package unit
+
+// Guardas de IAM da migracao S3 -> OCI Object Storage.
+//
+// Estes testes leem as policies direto dos terragrunt.hcl de oci/** — a mesma
+// fonte que o dono aplica — e falham se alguma statement der ao Leo (instance
+// principal do mercurio) poder de bucket, retention ou de apagar versao, se
+// algum outro principal de instancia (o node do k3s) ganhar acesso a objeto,
+// ou se uma segunda chave estatica aparecer no repo.
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/gruntwork-io/terratest/modules/terraform"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	leoDynamicGroup     = "leo-mercurio"
+	objectStorageUnit   = "oci/tenancy/regulus/us_ashburn_1/identity/object-storage/terragrunt.hcl"
+	ownerApplyScript    = "scripts/oci-apply-iam-object-storage.sh"
+	bucketTfstate       = "lab-tfstate"
+	bucketLonghorn      = "lab-longhorn-backup"
+	bucketMercurio      = "lab-mercurio-backup"
+	longhornBackupGroup = "lab-longhorn-backup"
+)
+
+// Interpolacoes usadas nas statements, resolvidas para os valores reais. Uma
+// interpolacao nova que nao esteja aqui faz o teste falhar de proposito: e
+// melhor ensinar o teste do que deixar uma statement sem verificacao.
+var statementInterpolations = map[string]string{
+	"$${local.leo}": "dynamic-group " + leoDynamicGroup,
+	"$${oci_identity_dynamic_group.leo.name}":     leoDynamicGroup,
+	"$${local.bucket_tfstate}":                    bucketTfstate,
+	"$${local.bucket_longhorn}":                   bucketLonghorn,
+	"$${local.bucket_mercurio}":                   bucketMercurio,
+	"$${oci_identity_group.longhorn_backup.name}": longhornBackupGroup,
+}
+
+// Permissoes que so o dono pode ter: mudar/apagar bucket, mexer em retention,
+// apagar versao (destroi o historico), PAR (link publico), mudar tier.
+var ownerOnlyPermissions = []string{
+	"BUCKET_UPDATE", "BUCKET_DELETE", "BUCKET_CREATE",
+	"RETENTION_RULE_MANAGE", "RETENTION_RULE_LOCK",
+	"OBJECT_VERSION_DELETE", "PAR_MANAGE", "OBJECT_UPDATE_TIER", "OBJECT_RESTORE",
+}
+
+type policyStatement struct {
+	file     string
+	raw      string
+	subjType string // dynamic-group | group | service | any-user
+	subject  string
+	verb     string
+	resource string
+	scope    string
+	where    string
+}
+
+var (
+	statementLiteral = regexp.MustCompile(`"((?:Allow|Deny|Endorse|Admit|Define) [^"]+)"`)
+	statementGrammar = regexp.MustCompile(`^Allow (dynamic-group|group|service|any-user)\s*(\S*) to (inspect|read|use|manage) (\S+) in (tenancy|compartment \S+)(?: where (.+))?$`)
+	permissionCond   = regexp.MustCompile(`request\.permission\s*=\s*'([A-Z_]+)'`)
+	bucketCond       = regexp.MustCompile(`target\.bucket\.name\s*=\s*'([^']+)'`)
+)
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	_, filename, _, _ := runtime.Caller(0)
+	return filepath.Dir(filepath.Dir(filepath.Dir(filename)))
+}
+
+func ociTerragruntFiles(t *testing.T) []string {
+	t.Helper()
+	root := repoRoot(t)
+	var files []string
+	err := filepath.WalkDir(filepath.Join(root, "oci"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".terragrunt-cache" || d.Name() == ".terraform") {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && d.Name() == "terragrunt.hcl" {
+			files = append(files, path)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	return files
+}
+
+func loadOCIStatements(t *testing.T) []policyStatement {
+	t.Helper()
+	root := repoRoot(t)
+	var out []policyStatement
+	for _, file := range ociTerragruntFiles(t) {
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		rel, _ := filepath.Rel(root, file)
+		for _, m := range statementLiteral.FindAllStringSubmatch(string(body), -1) {
+			raw := m[1]
+			for from, to := range statementInterpolations {
+				raw = strings.ReplaceAll(raw, from, to)
+			}
+			require.NotContains(t, raw, "${", "%s: interpolacao sem mapeamento no teste: %q", rel, m[1])
+
+			p := statementGrammar.FindStringSubmatch(raw)
+			require.NotNil(t, p, "%s: statement fora da gramatica conhecida (Deny/Endorse exigem revisao): %q", rel, raw)
+			out = append(out, policyStatement{
+				file: rel, raw: raw, subjType: p[1], subject: p[2],
+				verb: p[3], resource: p[4], scope: p[5], where: p[6],
+			})
+		}
+	}
+	require.NotEmpty(t, out)
+	return out
+}
+
+func permissionsOf(s policyStatement) []string {
+	var perms []string
+	for _, m := range permissionCond.FindAllStringSubmatch(s.where, -1) {
+		perms = append(perms, m[1])
+	}
+	return perms
+}
+
+func bucketsOf(s policyStatement) []string {
+	var buckets []string
+	for _, m := range bucketCond.FindAllStringSubmatch(s.where, -1) {
+		buckets = append(buckets, m[1])
+	}
+	return buckets
+}
+
+func isObjectStorageResource(resource string) bool {
+	switch resource {
+	case "objects", "buckets", "object-family", "objectstorage-namespaces", "all-resources":
+		return true
+	}
+	return false
+}
+
+// O Leo nunca recebe poder sobre bucket, retention, versao ou IAM; toda
+// escrita em objeto e por bucket e com lista fechada de permissoes.
+func TestOCILeoHasNoBucketRetentionOrVersionDeletePower(t *testing.T) {
+	t.Parallel()
+
+	var leoObjectGrants int
+	for _, s := range loadOCIStatements(t) {
+		if s.subjType != "dynamic-group" || s.subject != leoDynamicGroup {
+			continue
+		}
+		for _, perm := range ownerOnlyPermissions {
+			assert.NotContains(t, s.raw, perm, "%s: Leo recebe permissao exclusiva do dono: %q", s.file, s.raw)
+		}
+		assert.NotContains(t, strings.ToLower(s.raw), "retention", "%s: Leo nao mexe em retention: %q", s.file, s.raw)
+
+		if !isObjectStorageResource(s.resource) {
+			continue
+		}
+		switch s.resource {
+		case "buckets", "objectstorage-namespaces":
+			assert.Contains(t, []string{"inspect", "read"}, s.verb,
+				"%s: Leo so pode inspecionar/ler buckets (nada de manage/use buckets): %q", s.file, s.raw)
+		case "object-family", "all-resources":
+			assert.Contains(t, []string{"inspect", "read"}, s.verb,
+				"%s: %s com verbo de escrita daria BUCKET_*/OBJECT_VERSION_DELETE ao Leo: %q", s.file, s.resource, s.raw)
+		case "objects":
+			if s.verb == "inspect" || s.verb == "read" {
+				continue
+			}
+			leoObjectGrants++
+			// `manage objects` sem lista fechada inclui OBJECT_VERSION_DELETE.
+			perms := permissionsOf(s)
+			require.NotEmpty(t, perms, "%s: '%s objects' do Leo sem request.permission explicito: %q", s.file, s.verb, s.raw)
+			buckets := bucketsOf(s)
+			require.Len(t, buckets, 1, "%s: escrita do Leo precisa de exatamente um bucket: %q", s.file, s.raw)
+			assert.True(t, strings.HasPrefix(strings.TrimSpace(s.where), "all {"),
+				"%s: bucket e permissoes precisam estar num 'all {...}' (um 'any' liberaria qualquer bucket): %q", s.file, s.raw)
+			for _, perm := range perms {
+				assert.Contains(t, []string{"OBJECT_INSPECT", "OBJECT_READ", "OBJECT_CREATE", "OBJECT_OVERWRITE", "OBJECT_DELETE"}, perm,
+					"%s: permissao fora da lista do Leo: %q", s.file, s.raw)
+			}
+			if buckets[0] == bucketMercurio || buckets[0] == bucketLonghorn {
+				// Backup do mercurio e append-only; no Longhorn o Leo so copia e restaura.
+				assert.NotContains(t, perms, "OBJECT_OVERWRITE", "%s: Leo nao sobrescreve em %s: %q", s.file, buckets[0], s.raw)
+				assert.NotContains(t, perms, "OBJECT_DELETE", "%s: Leo nao apaga em %s: %q", s.file, buckets[0], s.raw)
+			}
+		}
+	}
+	assert.Equal(t, 3, leoObjectGrants, "esperado exatamente 3 grants de escrita do Leo (tfstate, mercurio, longhorn)")
+}
+
+// O principal de instancia do node do k3s (vm-regulus/danebola) nao recebe
+// nada: qualquer pod alcanca o IMDS. O unico dynamic group com statement e o
+// do Leo, e ele casa a instancia do mercurio por OCID, nunca o compartment.
+func TestOCINoNodePrincipalObjectStorageAccess(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range loadOCIStatements(t) {
+		assert.NotEqual(t, "any-user", s.subjType, "%s: any-user proibido: %q", s.file, s.raw)
+		if s.subjType == "dynamic-group" {
+			assert.Equal(t, leoDynamicGroup, s.subject,
+				"%s: dynamic group inesperado (principal de node?) — so o Leo tem statement: %q", s.file, s.raw)
+		}
+		if s.subjType == "service" {
+			assert.Equal(t, "objectstorage-us-ashburn-1", s.subject, "%s: principal de servico inesperado: %q", s.file, s.raw)
+		}
+		if s.subjType == "group" && isObjectStorageResource(s.resource) {
+			assert.Equal(t, longhornBackupGroup, s.subject, "%s: grupo inesperado com acesso a Object Storage: %q", s.file, s.raw)
+			assert.Equal(t, []string{bucketLonghorn}, bucketsOf(s), "%s: grupo do Longhorn fora do proprio bucket: %q", s.file, s.raw)
+			for _, perm := range ownerOnlyPermissions {
+				assert.NotContains(t, s.raw, perm, "%s: grupo do Longhorn com permissao do dono: %q", s.file, s.raw)
+			}
+			if s.verb == "manage" || s.verb == "use" {
+				assert.Equal(t, "objects", s.resource, "%s: grupo do Longhorn so escreve objetos: %q", s.file, s.raw)
+				require.NotEmpty(t, permissionsOf(s), "%s: manage objects sem lista fechada: %q", s.file, s.raw)
+			}
+		}
+	}
+
+	matchingRule := regexp.MustCompile(`matching_rule\s*=\s*"([^"]+)"`)
+	var rules int
+	for _, file := range ociTerragruntFiles(t) {
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		for _, m := range matchingRule.FindAllStringSubmatch(string(body), -1) {
+			rules++
+			assert.Contains(t, m[1], "instance.id", "%s: dynamic group deve casar uma instancia por OCID: %q", file, m[1])
+			assert.NotContains(t, m[1], "compartment", "%s: dynamic group por compartment pegaria os nodes do k3s: %q", file, m[1])
+		}
+	}
+	assert.Equal(t, 1, rules, "esperado um unico dynamic group no lab (leo-mercurio)")
+}
+
+// Uma unica chave estatica no lab: a Customer Secret Key do Longhorn, criada
+// pelo script do dono, nunca pelo Terraform (o state e legivel pelo Leo).
+func TestOCIStaticKeyCount(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+
+	forbiddenResources := regexp.MustCompile(`resource\s+"(oci_identity_customer_secret_key|oci_identity_api_key|oci_identity_auth_token|oci_identity_smtp_credential|oci_identity_db_credential)"`)
+	for _, file := range ociTerragruntFiles(t) {
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Empty(t, forbiddenResources.FindAllString(string(body), -1),
+			"%s: credencial estatica em Terraform vai para o state", file)
+	}
+
+	script, err := os.ReadFile(filepath.Join(root, ownerApplyScript))
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(script), "iam customer-secret-key create"),
+		"o script do dono cria exatamente uma Customer Secret Key")
+	assert.NotRegexp(t, regexp.MustCompile(`(?m)^\s*set\s+-[a-z]*x`), string(script), "set -x vazaria o segredo no log")
+	assert.NotContains(t, string(script), "--reveal\n", "o script nao imprime campos revelados")
+
+	unit, err := os.ReadFile(filepath.Join(root, objectStorageUnit))
+	require.NoError(t, err)
+	assert.Contains(t, string(unit), `can_use_customer_secret_keys = true`)
+	for _, capability := range []string{"can_use_api_keys", "can_use_auth_tokens", "can_use_console_password", "can_use_smtp_credentials"} {
+		assert.Regexp(t, regexp.MustCompile(capability+`\s*=\s*false`), string(unit), "usuario longhorn-backup nao pode ter %s", capability)
+	}
+}
+
+// Protecao dos buckets: versioning onde ha overwrite/delete, retention sem
+// lock no append-only, prevent_destroy em todos, nada publico.
+func TestOCILabBucketsProtection(t *testing.T) {
+	t.Parallel()
+
+	body, err := os.ReadFile(filepath.Join(repoRoot(t), objectStorageUnit))
+	require.NoError(t, err)
+	unit := string(body)
+
+	bucketBlock := regexp.MustCompile(`(?s)resource "oci_objectstorage_bucket" "(\w+)" \{(.*?)\n    \}\n`)
+	blocks := map[string]string{}
+	for _, m := range bucketBlock.FindAllStringSubmatch(unit, -1) {
+		blocks[m[1]] = m[2]
+	}
+	require.Len(t, blocks, 3, "esperado tres buckets")
+
+	for name, block := range blocks {
+		assert.Contains(t, block, `access_type           = "NoPublicAccess"`, "bucket %s publico", name)
+		assert.Contains(t, block, "prevent_destroy = true", "bucket %s sem prevent_destroy", name)
+		assert.NotContains(t, block, "time_rule_locked", "retention lock e irreversivel e prende custo (%s)", name)
+	}
+	assert.Contains(t, blocks["tfstate"], `versioning            = "Enabled"`)
+	assert.Contains(t, blocks["longhorn"], `versioning            = "Enabled"`)
+	assert.NotContains(t, blocks["longhorn"], "retention_rules", "doc do Longhorn proibe retention no backupstore")
+	assert.Contains(t, blocks["mercurio"], "retention_rules")
+	assert.Contains(t, unit, "depends_on = [terraform_data.lifecycle_policy_propagation]",
+		"lifecycle precisa esperar a policy de servico propagar")
+}
+
+// terraform validate do codigo gerado pela unit (o mesmo que o dono aplica).
+func TestOCIObjectStorageUnitValidate(t *testing.T) {
+	t.Parallel()
+
+	body, err := os.ReadFile(filepath.Join(repoRoot(t), objectStorageUnit))
+	require.NoError(t, err)
+
+	generated := regexp.MustCompile(`(?s)contents\s*=\s*<<-EOF\n(.*?)\n\s*EOF\n`).FindStringSubmatch(string(body))
+	require.NotNil(t, generated, "bloco generate \"main\" nao encontrado")
+
+	var lines []string
+	for _, line := range strings.Split(generated[1], "\n") {
+		lines = append(lines, strings.TrimPrefix(line, "    "))
+	}
+	mainTF := strings.ReplaceAll(strings.Join(lines, "\n"), "$${", "${")
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(mainTF), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "provider.tf"), []byte(`terraform {
+  required_providers {
+    oci = {
+      source  = "oracle/oci"
+      version = "~> 6.0"
+    }
+  }
+}
+`), 0o600))
+
+	opts := terraform.WithDefaultRetryableErrors(t, &terraform.Options{TerraformDir: dir, NoColor: true})
+	terraform.Init(t, opts)
+	terraform.Validate(t, opts)
+}
