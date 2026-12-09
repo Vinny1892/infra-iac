@@ -65,6 +65,21 @@ configure_application_firewall() {
   echo "  Portas do TeamSpeak 6 liberadas na vm-regulus."
 }
 
+configure_security_updates() {
+  # O cloud-init para estes units para evitar a corrida do lock do apt. Este
+  # script e o ponto idempotente pos-boot: depois que os pacotes terminaram,
+  # devolve ao Ubuntu os timers e o daemon de patching automatico.
+  systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+  echo "  unattended-upgrades e timers apt religados."
+}
+
+secure_kubeconfig() {
+  if [ -e /etc/rancher/k3s/k3s.yaml ]; then
+    chmod 600 /etc/rancher/k3s/k3s.yaml
+    echo "  kubeconfig do K3s em modo 600."
+  fi
+}
+
 wait_for_device() {
   for attempt in $(seq 1 60); do
     if [ -b "$DEVICE" ]; then
@@ -105,6 +120,7 @@ configure_longhorn_volume() {
 
     if [ -n "$resize_k3s_unit" ]; then
       systemctl stop "$resize_k3s_unit"
+      # shellcheck disable=SC2064 # captura agora a unit detectada acima.
       trap "systemctl start $resize_k3s_unit >/dev/null 2>&1 || true" EXIT
     fi
     if [ -n "$mounted_target" ]; then
@@ -189,5 +205,7 @@ configure_longhorn_volume() {
 install_ssh_key
 configure_application_firewall
 configure_longhorn_volume
+secure_kubeconfig
+configure_security_updates
 
 findmnt "$LONGHORN_DIR"

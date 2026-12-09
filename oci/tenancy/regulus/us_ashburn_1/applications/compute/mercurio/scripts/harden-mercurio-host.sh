@@ -50,9 +50,15 @@ sshd -t
 systemctl restart ssh
 sleep 2
 
-O="-p $PORT -o BatchMode=yes -o LogLevel=INFO -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o PreferredAuthentications=none"
-pos=$(ssh $O -o KexAlgorithms="$PQ_KEX" nobody@127.0.0.1 true 2>&1 || true)
-neg=$(ssh $O -o KexAlgorithms=curve25519-sha256 nobody@127.0.0.1 true 2>&1 || true)
+KNOWN_HOSTS=$(mktemp "${TMPDIR:-/tmp}/mercurio-known-hosts.XXXXXX")
+trap 'rm -f "$KNOWN_HOSTS"' EXIT
+chmod 600 "$KNOWN_HOSTS"
+# A validacao e contra loopback: fixa diretamente a chave publica local em vez
+# de confiar numa coleta pela rede, mesmo sendo a rede local.
+printf '[127.0.0.1]:%s %s\n' "$PORT" "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" > "$KNOWN_HOSTS"
+O=(-p "$PORT" -o BatchMode=yes -o LogLevel=INFO -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS" -o ConnectTimeout=5 -o PreferredAuthentications=none)
+pos=$(ssh "${O[@]}" -o KexAlgorithms="$PQ_KEX" nobody@127.0.0.1 true 2>&1 || true)
+neg=$(ssh "${O[@]}" -o KexAlgorithms=curve25519-sha256 nobody@127.0.0.1 true 2>&1 || true)
 case "$pos" in *"Permission denied"*) ;; *) echo "ERROR: KEX pos-quantico nao passou: $pos"; echo "rollback em ate 3 min."; exit 1;; esac
 case "$neg" in *"no matching key exchange method"*) ;; *) echo "ERROR: KEX classico ainda aceito."; echo "rollback em ate 3 min."; exit 1;; esac
 

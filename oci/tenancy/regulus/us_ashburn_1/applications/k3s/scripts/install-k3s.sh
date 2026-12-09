@@ -7,6 +7,8 @@ exec > >(tee /var/log/k3s-install.log) 2>&1
 PUBLIC_IP="${1:?Usage: $0 <PUBLIC_IP> [DNS_NAME]}"
 DNS_NAME="${2:-}"
 K3S_VERSION="v1.36.4+k3s1"
+K3S_INSTALL_URL="https://raw.githubusercontent.com/k3s-io/k3s/v1.36.4+k3s1/install.sh"
+K3S_INSTALL_SHA256="46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"
 
 # Quem disputa o lock do apt no primeiro boot NAO e o apt-daily: e o snap do
 # Oracle Cloud Agent, que roda `/bin/apt update` sozinho quando a instancia sobe
@@ -45,16 +47,20 @@ apt_retry "iptables-persistent" apt-get -o DPkg::Lock::Timeout=600 install -y ip
 netfilter-persistent save
 
 echo "==> K3s ${K3S_VERSION} instalando..."
-TLS_SANS="--tls-san ${PUBLIC_IP}"
+TLS_SANS=(--tls-san "$PUBLIC_IP")
 if [[ -n "${DNS_NAME}" ]]; then
-  TLS_SANS="${TLS_SANS} --tls-san ${DNS_NAME}"
+  TLS_SANS+=(--tls-san "$DNS_NAME")
 fi
 
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" sh -s - server \
-  --write-kubeconfig-mode 644 \
+INSTALLER=$(mktemp "${TMPDIR:-/tmp}/k3s-install.XXXXXX")
+trap 'rm -f "$INSTALLER"' EXIT
+curl -fsSL "$K3S_INSTALL_URL" -o "$INSTALLER"
+printf '%s  %s\n' "$K3S_INSTALL_SHA256" "$INSTALLER" | sha256sum -c -
+INSTALL_K3S_VERSION="${K3S_VERSION}" sh "$INSTALLER" server \
+  --write-kubeconfig-mode 600 \
   --disable=traefik \
   --disable=servicelb \
-  ${TLS_SANS}
+  "${TLS_SANS[@]}"
 
 echo "==> Aguardando K3s ficar Ready..."
 until /usr/local/bin/kubectl get nodes 2>/dev/null | grep -q " Ready"; do
@@ -64,3 +70,7 @@ done
 
 echo "==> K3s pronto"
 /usr/local/bin/kubectl get nodes
+
+test "$(stat -c '%a' /etc/rancher/k3s/k3s.yaml)" = 600
+systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+echo "==> unattended-upgrades e timers apt religados"
