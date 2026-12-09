@@ -57,8 +57,16 @@ prepare_ssh_key() {
   SSH_KEY="$TEMP_SSH_KEY"
 }
 
+# Endereco pelo qual o script fala com a VM: SEMPRE o IP privado.
+#
+# A security list nao abre mais SSH (62222) nem a API do k3s (6443) para a
+# internet — so para a VCN. Este script, portanto, roda de dentro da VCN: no
+# mercurio, ou no host do operador com tunel do OCI Bastion (ver "Caminho de
+# administracao" no CLAUDE.md). Pelo IP publico, SSH e kubectl dariam timeout.
+# O IP publico continua existindo para o trafego de aplicacao (80/443,
+# Minecraft, TeamSpeak) e e lido direto do output onde e preciso (helms, dns).
 get_vm_ip() {
-  terragrunt output -raw instance_public_ip 2>/dev/null
+  terragrunt output -raw instance_private_ip 2>/dev/null
 }
 
 # Descobre em qual porta o sshd desta VM atende.
@@ -123,7 +131,7 @@ provision_vm() {
   terragrunt apply --auto-approve
 }
 
-# IP publico da danebola. Separado de get_vm_ip porque as duas units tem
+# IP privado da danebola (pelo mesmo motivo de get_vm_ip). Separado de get_vm_ip porque as duas units tem
 # diretorios distintos e o output e lido no diretorio da unit.
 #
 # Valida o formato em vez de apenas testar se veio vazio: quando a unit nao tem
@@ -134,7 +142,7 @@ provision_vm() {
 # wait_for_k3s, com outra origem.
 get_danebola_ip() {
   local ip
-  ip=$( (cd "$OCI_UNIT_DIR/applications/compute/danebola" && terragrunt output -raw instance_public_ip 2>/dev/null) )
+  ip=$( (cd "$OCI_UNIT_DIR/applications/compute/danebola" && terragrunt output -raw instance_private_ip 2>/dev/null) )
   if [[ "$ip" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
     echo "$ip"
   fi
@@ -269,8 +277,9 @@ configure_hosts() {
 # caro: dentro da VM nao da para saber se a porta nova ficou alcancavel de fora.
 # Uma tentativa anterior conferia com `ss -lnt`, viu a porta escutando, seguiu
 # adiante — e a VM ficou inacessivel nas duas portas, sem Run Command para
-# resgatar. Aqui o teste e feito do lado de fora, contra o IP publico, e ha para
-# onde voltar se ele falhar.
+# resgatar. Aqui o teste e feito do lado de fora da VM, e ha para onde voltar se
+# ele falhar. "De fora" e pela VCN, contra o IP privado: e o unico caminho que a
+# security list abre para a porta alta, entao e o que precisa ser provado.
 harden_ssh_port() {
   local vm_ip="$1"
   local port_now
@@ -1015,6 +1024,9 @@ usage() {
   echo ""
   echo "  --use-mercurio-key  usa a chave dedicada do Mercurio; sem a flag,"
   echo "                       usa a chave pessoal do operador (padrao)."
+  echo ""
+  echo "Fala com as VMs pelo IP privado: rode de dentro da VCN (mercurio) ou"
+  echo "com tunel do OCI Bastion. SSH e 6443 nao sao abertos para a internet."
 }
 
 MODE="deploy"
