@@ -1,0 +1,27 @@
+# O RCON passou a ser exposto no Service interno para o backup nao precisar
+# de `pods/exec`. Sem esta politica, qualquer pod do cluster alcancaria a
+# console administrativa do servidor (protegida so por senha). Aqui ela fica
+# restrita aos pods do CronJob de backup; a porta do jogo segue aberta a
+# qualquer origem, como antes (o trafego chega pelo Traefik/kube-proxy).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: minecraft-ingress
+  namespace: minecraft
+spec:
+  podSelector:
+    matchLabels:
+      app: minecraft
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 25565
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              app: minecraft-backup
+      ports:
+        - port: 25575
+          protocol: TCP
