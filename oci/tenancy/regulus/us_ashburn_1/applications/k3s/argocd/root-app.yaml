@@ -1,3 +1,34 @@
+# Aplicado por `deploy.sh` (deploy_root_app) com `kubectl apply -f`, NAO pelo
+# ArgoCD: nenhum Application sincroniza este arquivo. A ordem dos documentos
+# importa, porque o kubectl aplica de cima para baixo:
+#
+#   1. AppProject oci-bootstrap  — project do root app (so Application/AppProject
+#                                  no namespace argocd, so deste repo);
+#   2. Application k3s-oci-apps  — passa a usar oci-bootstrap;
+#   3. AppProject default        — deny-all.
+#
+# Se o `default` virasse deny-all antes de o root sair dele (por exemplo, se
+# estivesse em apps/projects.yaml, sincronizado pelo proprio root), o root
+# perderia permissao no meio do sync e travaria em ComparisonError — sem nenhum
+# app conseguir reconciliar ate alguem reaplicar este arquivo na mao.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-bootstrap
+  namespace: argocd
+spec:
+  description: Root app-of-apps; only Applications and AppProjects in argocd.
+  sourceRepos:
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+  namespaceResourceWhitelist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: AppProject
+---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -6,7 +37,7 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: default
+  project: oci-bootstrap
   source:
     repoURL: https://github.com/Vinny1892/infra-iac.git
     targetRevision: master
@@ -18,3 +49,15 @@ spec:
     automated:
       prune: true
       selfHeal: true
+---
+# Deny-all: Application sem project explicito nao aplica nada.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: default
+  namespace: argocd
+spec:
+  description: Deny-all fallback; every OCI Application must use an explicit project.
+  sourceRepos: []
+  destinations: []
+  clusterResourceWhitelist: []

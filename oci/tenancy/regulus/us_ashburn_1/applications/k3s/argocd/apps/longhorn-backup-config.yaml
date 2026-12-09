@@ -9,7 +9,7 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: default
+  project: oci-storage
   source:
     repoURL: https://github.com/Vinny1892/infra-iac.git
     targetRevision: master
