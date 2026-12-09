@@ -40,6 +40,10 @@ type argoManifest struct {
 			Group string `yaml:"group"`
 			Kind  string `yaml:"kind"`
 		} `yaml:"clusterResourceWhitelist"`
+		NamespaceResourceBlacklist []struct {
+			Group string `yaml:"group"`
+			Kind  string `yaml:"kind"`
+		} `yaml:"namespaceResourceBlacklist"`
 	} `yaml:"spec"`
 }
 
@@ -101,6 +105,24 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 
 		if name == "default" && (len(project.Spec.SourceRepos) != 0 || len(project.Spec.Destinations) != 0) {
 			t.Errorf("default project must deny all source repositories and destinations")
+		}
+	}
+
+	// So o oci-bootstrap cria Application/AppProject. Qualquer outro project que
+	// alcance o namespace argocd precisa bloquear esses kinds, senao um commit
+	// declara um AppProject com '*' e escapa de todas as allowlists.
+	for name, project := range projects {
+		if name == "oci-bootstrap" || !destinationAllowed(project, "https://kubernetes.default.svc", "argocd") {
+			continue
+		}
+		blocked := map[string]bool{}
+		for _, resource := range project.Spec.NamespaceResourceBlacklist {
+			blocked[resource.Group+"/"+resource.Kind] = true
+		}
+		for _, kind := range []string{"argoproj.io/Application", "argoproj.io/AppProject", "argoproj.io/ApplicationSet"} {
+			if !blocked[kind] {
+				t.Errorf("project %s reaches namespace argocd but does not blacklist %s", name, kind)
+			}
 		}
 	}
 
