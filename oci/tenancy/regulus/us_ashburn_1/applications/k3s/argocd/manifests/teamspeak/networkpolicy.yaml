@@ -1,0 +1,67 @@
+# Default-deny de ingress e egress no namespace (auditoria OCI M6). O
+# TeamSpeak e publico (voz 9987/UDP e file transfer 30033/TCP no IP da
+# regulus, via Traefik).
+#
+# Aberto: entrada so do Traefik nas duas portas; saida para o CoreDNS e para a
+# internet em qualquer porta, sem faixas privadas, CGNAT nem metadata da OCI.
+# A saida nao e restrita a 443 porque o servidor 6 (beta) fala com servicos de
+# licenca/lista da TeamSpeak em portas que a fabricante nao documenta; o que
+# importa aqui e que um RCE nao alcance o cluster nem a VCN.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: teamspeak
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: teamspeak
+  namespace: teamspeak
+spec:
+  podSelector:
+    matchLabels:
+      app: teamspeak
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 9987
+          protocol: UDP
+        - port: 30033
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
