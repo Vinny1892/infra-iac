@@ -1,0 +1,66 @@
+# Default-deny de ingress e egress no namespace (auditoria OCI M6). O
+# grafana-mcp e publico (grafana-mcp.vinny.dev.br) e carrega um token de
+# service account do Grafana: um RCE nele so pode alcancar o proprio Grafana.
+#
+# Aberto: entrada so do Traefik na 8000; saida so para o CoreDNS e para o pod
+# do Grafana (monitoring, porta 3000 do container). Nada de internet.
+#
+# Se o namespace monitoring ganhar default-deny, ele precisa liberar a entrada
+# vinda daqui na 3000.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: mcp
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grafana-mcp
+  namespace: mcp
+spec:
+  podSelector:
+    matchLabels:
+      app: grafana-mcp
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 8000
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: grafana
+      ports:
+        - port: 3000
+          protocol: TCP
