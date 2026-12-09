@@ -36,6 +36,18 @@ spec:
       # label a menos para alguem esquecer de aplicar num node novo.
       nodeSelector:
         node-role.kubernetes.io/control-plane: "true"
+      # EXCECAO DOCUMENTADA (auditoria OCI M6, decisao do Vinicius em
+      # 09/12/2026): o criterio "Cowrie fora do control plane" nao se aplica. A
+      # danebola nao tem ingress publico e VM dedicada custa dinheiro; tirar o
+      # pod da vm-regulus deixaria o honeypot sem trafego. O risco de dividir o
+      # node com o control plane e compensado por: PSA restricted em warn/audit,
+      # a ValidatingAdmissionPolicy honeypot-pod-hardening (vap.yaml), que
+      # recusa qualquer pod do namespace fora deste perfil, default-deny de
+      # ingress e egress (networkpolicy.yaml) e nenhum token de API no pod.
+      #
+      # O pod nao fala com a API: sem token montado, um escape do emulador nao
+      # herda nem a identidade do ServiceAccount default.
+      automountServiceAccountToken: false
       securityContext:
         # A imagem declara User 999:999 e é o dono de /cowrie. O fsGroup faz o
         # Longhorn montar o volume com esse grupo — sem ele o PVC monta como
@@ -64,6 +76,7 @@ spec:
               mountPath: /var-cowrie
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -78,10 +91,13 @@ spec:
             capabilities:
               drop:
                 - ALL
-            # readOnlyRootFilesystem fica false porque o Cowrie gera as host
-            # keys SSH em etc/ no primeiro boot. Montar um emptyDir sobre etc/
-            # resolveria a escrita, mas esconderia o cowrie.cfg.dist da imagem.
-            readOnlyRootFilesystem: false
+            # Raiz somente leitura. Na 3.0.13 as host keys SSH, o uuid, os
+            # logs e as capturas vivem em var/ (var/lib/cowrie), que e o PVC;
+            # conferido no pod em 09/12/2026 que nada mais e escrito fora de
+            # var/. O /tmp em emptyDir cobre o tempfile do Python. Se uma
+            # versao nova passar a escrever em outro lugar, o sintoma e o pod
+            # em CrashLoop no boot, nao captura silenciosa.
+            readOnlyRootFilesystem: true
           ports:
             - name: ssh
               containerPort: 2222
@@ -94,6 +110,8 @@ spec:
           volumeMounts:
             - name: var
               mountPath: /cowrie/cowrie-git/var
+            - name: tmp
+              mountPath: /tmp
             - name: config
               mountPath: /cowrie/cowrie-git/etc/cowrie.cfg
               subPath: cowrie.cfg
@@ -123,6 +141,9 @@ spec:
               cpu: 500m
               memory: 512Mi
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
         - name: var
           persistentVolumeClaim:
             claimName: cowrie-var
