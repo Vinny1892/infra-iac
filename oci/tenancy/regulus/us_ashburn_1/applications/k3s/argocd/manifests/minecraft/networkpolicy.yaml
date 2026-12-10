@@ -1,8 +1,33 @@
-# O RCON passou a ser exposto no Service interno para o backup nao precisar
-# de `pods/exec`. Sem esta politica, qualquer pod do cluster alcancaria a
-# console administrativa do servidor (protegida so por senha). Aqui ela fica
-# restrita aos pods do CronJob de backup; a porta do jogo segue aberta a
-# qualquer origem, como antes (o trafego chega pelo Traefik/kube-proxy).
+# Default-deny de ingress e egress no namespace (auditoria OCI M6). O servidor
+# Minecraft e publico (ONLINE_MODE=false, porta 25565 no IP da regulus).
+#
+# Aberto, e por que:
+# - servidor: entrada do Traefik na 25565 (unico caminho publico, via
+#   IngressRouteTCP) e do pod do backup na 25575 (RCON, exposto so no Service
+#   interno para o backup nao precisar de `pods/exec`; sem a restricao,
+#   qualquer pod do cluster alcancaria a console administrativa, protegida so
+#   por senha); saida para o CoreDNS e para a internet em 80/443 (a imagem
+#   itzg baixa o Paper e plugins no boot);
+# - backup: saida para o CoreDNS, para o RCON do servidor e para a API do k8s
+#   (o Job le PVC/Deployment e cria Snapshot/Backup do Longhorn como CRDs).
+#   A API e alcancada pelo ClusterIP 10.43.0.1:443, que o kube-proxy traduz
+#   para <ip-do-server>:6443; a regra usa o CIDR da VCN, nunca o IP do node,
+#   porque ele muda quando a VM e recriada.
+#
+# Faixas privadas, CGNAT e link-local (169.254.169.254, metadata da OCI) ficam
+# fora do egress de internet. Limite conhecido: NetworkPolicy nao filtra o
+# trafego do pod para o proprio node (kube-router aceita).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: minecraft
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -14,8 +39,16 @@ spec:
       app: minecraft
   policyTypes:
     - Ingress
+    - Egress
   ingress:
-    - ports:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
         - port: 25565
           protocol: TCP
     - from:
@@ -24,4 +57,76 @@ spec:
               app: minecraft-backup
       ports:
         - port: 25575
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 80
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: minecraft-backup
+  namespace: minecraft
+spec:
+  podSelector:
+    matchLabels:
+      app: minecraft-backup
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app: minecraft
+      ports:
+        - port: 25575
+          protocol: TCP
+    # API do k8s: ClusterIP (antes do DNAT) e o endpoint real na VCN.
+    - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+      ports:
+        - port: 443
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 10.20.0.0/16
+      ports:
+        - port: 6443
           protocol: TCP
