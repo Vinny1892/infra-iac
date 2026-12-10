@@ -8,9 +8,8 @@
 #      qualquer destroy/replace/update — o esperado e so create (ou nada);
 #   3. apply do plan salvo (repete sozinho se a policy de servico ainda nao
 #      tiver propagado para o lifecycle);
-#   4. revoga a access key AWS legada do Longhorn, arquiva o item antigo e so
-#      entao cria a UNICA Customer Secret Key do lab no usuario longhorn-backup,
-#      gravando direto no item `Lab-IAC/Longhorn OCI Object Storage`;
+#   4. cria a Customer Secret Key OCI, grava no 1Password, prova o caminho
+#      S3-compat e so entao revoga a access key AWS legada e arquiva o item;
 #   5. verifica fail-closed (plan sem diff, buckets, retention, lifecycle,
 #      1 chave ativa, 5 campos do item, HEAD/PUT/GET/DELETE S3-compat) e
 #      imprime SO um resumo, sem segredo, OCID ou namespace.
@@ -53,7 +52,22 @@ parse_args() {
 }
 
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+ACTIVE_PROBE=""
+ACTIVE_PROBE_NS=""
+
+cleanup_on_exit() {
+  local rc=$?
+  trap - EXIT
+  if [[ -n "$ACTIVE_PROBE" && -n "$ACTIVE_PROBE_NS" ]]; then
+    if ! cleanup_s3_probe_versions "$ACTIVE_PROBE_NS" "$ACTIVE_PROBE"; then
+      log "Falha ao limpar as versoes do objeto de verificacao"
+      [[ "$rc" -ne 0 ]] || rc=1
+    fi
+  fi
+  rm -rf "$WORK_DIR"
+  exit "$rc"
+}
+trap cleanup_on_exit EXIT
 
 log() { printf '==> %s\n' "$*" >&2; }
 die() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
@@ -230,18 +244,17 @@ retire_legacy_aws_key() {
   [[ -z "$aws_ids" ]] || aws_count="$(wc -w <<<"$aws_ids" | tr -d ' ')"
   oci_count="$(active_oci_csk_count "$user_id")"
 
-  (( aws_count + oci_count <= 1 )) \
-    || die "ha mais de uma chave estatica ativa entre o legado AWS e a OCI; pare e reconcilie antes"
+  (( oci_count == 1 )) || die "a CSK OCI validada precisa existir antes de revogar a chave AWS"
   (( aws_count <= 1 )) || die "usuario AWS legado tem mais de uma access key ativa"
 
   if [[ "$aws_count" -eq 1 ]]; then
-    log "Revogando a chave AWS legada antes de criar a CSK OCI"
+    log "CSK OCI validada; revogando a chave AWS legada"
     key_id="${aws_ids%%[[:space:]]*}"
     AWS_PROFILE="$AWS_STATE_PROFILE" aws iam delete-access-key \
       --user-name "$LEGACY_AWS_USER" --access-key-id "$key_id" >/dev/null
   fi
 
-  [[ -z "$(active_aws_key_ids)" ]] || die "a chave AWS legada continua ativa; CSK OCI nao sera criada"
+  [[ -z "$(active_aws_key_ids)" ]] || die "a chave AWS legada continua ativa"
   if op item get "$LEGACY_AWS_ITEM" --vault "$VAULT" >/dev/null 2>&1; then
     op item delete "$LEGACY_AWS_ITEM" --vault "$VAULT" --archive >/dev/null
   fi
@@ -330,6 +343,22 @@ verify_lifecycle_names() {
   [[ "$actual" == "$expected" ]] || die "lifecycle de $bucket diverge do codigo"
 }
 
+cleanup_s3_probe_versions() {
+  local ns="$1" probe="$2" versions name version_id
+  versions="$(oci_cli os object list-object-versions --namespace-name "$ns" \
+    --bucket-name lab-longhorn-backup --prefix "$probe" --all 2>/dev/null)" || return 1
+
+  while IFS=$'\t' read -r name version_id; do
+    [[ -n "$name" && -n "$version_id" ]] || continue
+    oci_cli os object delete --namespace-name "$ns" --bucket-name lab-longhorn-backup \
+      --object-name "$name" --version-id "$version_id" --force >/dev/null 2>&1 || return 1
+  done < <(jq -r --arg probe "$probe" '.data.items[]? | select(.name == $probe) | [.name, ."version-id"] | @tsv' <<<"$versions")
+
+  oci_cli os object list-object-versions --namespace-name "$ns" \
+    --bucket-name lab-longhorn-backup --prefix "$probe" --all 2>/dev/null \
+    | jq -e --arg probe "$probe" '[.data.items[]? | select(.name == $probe)] | length == 0' >/dev/null
+}
+
 verify_item_and_s3() {
   local user_id="$1" endpoint="$2" ns="$3" json username password item_endpoint virtual_style item_region csk_id probe
   json="$(item_json)" || die "item $VAULT/$ITEM_TITLE ausente"
@@ -348,6 +377,8 @@ verify_item_and_s3() {
 
   printf '[default]\nregion = %s\ns3 =\n  addressing_style = path\n' "$REGION" >"$WORK_DIR/aws-config"
   probe="__iam-verification/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  ACTIVE_PROBE="$probe"
+  ACTIVE_PROBE_NS="$ns"
   AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
     AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api head-bucket \
     --bucket lab-longhorn-backup >/dev/null 2>&1 || die "CSK S3-compat nao consegue ler o bucket"
@@ -363,6 +394,10 @@ verify_item_and_s3() {
     AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api delete-object \
     --bucket lab-longhorn-backup --key "$probe" >/dev/null 2>&1 \
     || die "CSK S3-compat nao consegue apagar o objeto de verificacao"
+  cleanup_s3_probe_versions "$ns" "$probe" \
+    || die "nao foi possivel limpar todas as versoes do objeto de verificacao"
+  ACTIVE_PROBE=""
+  ACTIVE_PROBE_NS=""
   json="" password="" username=""
   unset json password username
   [[ -n "$ns" ]] || die "namespace OCI ausente"
@@ -416,6 +451,7 @@ verify_deployment() {
 }
 
 main() {
+  local user_id endpoint ns
   parse_args "$@"
   precheck
   apply_unit
@@ -423,8 +459,12 @@ main() {
     log "--plan-only: nenhuma escrita executada"
     return 0
   fi
-  retire_legacy_aws_key
   ensure_customer_secret_key
+  user_id="$(tg "$UNIT_DIR" output -raw longhorn_backup_user_id 2>/dev/null)"
+  endpoint="$(tg "$UNIT_DIR" output -raw s3_compat_endpoint 2>/dev/null)"
+  ns="$(tg "$UNIT_DIR" output -raw namespace 2>/dev/null)"
+  verify_item_and_s3 "$user_id" "$endpoint" "$ns"
+  retire_legacy_aws_key
   verify_deployment
 }
 

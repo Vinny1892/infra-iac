@@ -53,8 +53,11 @@ garante isso no CI.
 `longhorn-backup`. O Longhorn só fala S3, o k3s não tem workload identity e o
 principal do node está vetado (IMDS aberto aos pods). A CSK **não** é recurso
 Terraform, porque o segredo ficaria no state, que o Leo lê, e em todas as
-versões antigas do `lab-tfstate`. O script primeiro revoga a access key AWS legada, arquiva o item antigo e só
-então cria a CSK, portanto nunca há duas chaves ativas. Ele grava direto em
+versões antigas do `lab-tfstate`. O script cria a CSK, grava no cofre e prova o
+caminho S3-compat **antes** de revogar a access key AWS legada. A sobreposição
+transitória ocorre só dentro da execução (ou até um rerun se o teste falhar),
+evita deixar o Longhorn sem credencial e termina com exatamente uma chave. Ele
+grava direto em
 `Lab-IAC / Longhorn OCI Object Storage`:
 
 | Campo | Conteúdo |
@@ -142,10 +145,13 @@ fora desta migração.
 3. Apply. Há uma espera de 90 s embutida (`terraform_data`) para a policy de
    serviço propagar antes do lifecycle. Se a OCI ainda recusar, o script espera
    120 s e repete sozinho (até 3 tentativas), sempre com a mesma guarda.
-4. A chave AWS legada é revogada e seu item é arquivado. A CSK OCI é criada e
-   gravada no item. Se o `op` falhar, o script apaga a CSK
+4. A CSK OCI é criada e gravada no item. Se o `op` falhar, o script apaga a CSK
    recém-criada, para não deixar chave órfã, e pede para rodar de novo.
-5. Resumo, sem segredo, OCID ou namespace:
+5. A credencial OCI faz HEAD/PUT/HEAD/DELETE pelo endpoint S3-compat. O trap do
+   script enumera e apaga explicitamente a versão do objeto e o delete marker;
+   isso também roda se o teste falhar no meio. Só depois do teste funcional a
+   chave AWS é revogada e seu item é arquivado.
+6. Resumo, sem segredo, OCID ou namespace:
 
 ```
 === Resumo verificado (sem segredos, OCIDs ou namespace) ===
@@ -164,8 +170,9 @@ Chaves estaticas ativas: 1 OCI; 0 AWS legado
 - **Leo:** `PutObject` em `lab-mercurio-backup` funciona; sobrescrever ou apagar
   ali dá 403/409 (retention). Em `lab-tfstate`, escrever, sobrescrever e apagar
   funcionam, mas `DeleteObjectVersion` dá 403.
-- **Longhorn:** o próprio script falha se HEAD/PUT/GET/DELETE pelo S3-compat
-  com a CSK não funcionar ou se qualquer campo do item divergir.
+- **Longhorn:** o próprio script falha se HEAD/PUT/HEAD/DELETE pelo S3-compat
+  com a CSK não funcionar, se qualquer campo do item divergir ou se alguma
+  versão/delete marker do objeto de teste sobreviver à limpeza pelo dono.
 - O primeiro run do lifecycle pode levar até 24 h (doc da OCI).
 
 ## Rollback
@@ -195,8 +202,8 @@ O rollback dos recursos OCI também é ação do dono:
 
 ## Riscos residuais
 
-- **Janela de cutover do Longhorn:** o apply revoga a chave AWS para manter só
-  uma chave estática ativa. Do apply até o card que troca o `BackupTarget` e o
+- **Janela de cutover do Longhorn:** depois de validar a OCI, o apply revoga a
+  chave AWS para terminar com uma chave estática ativa. Do apply até o card que troca o `BackupTarget` e o
   Secret para a OCI, os backups do Longhorn para o S3 falham e nenhum
   `deploy.sh deploy`/`helms-only` deve rodar, porque o bootstrap agora só
   materializa a credencial OCI. Os dados antigos continuam no S3 e a cópia usa

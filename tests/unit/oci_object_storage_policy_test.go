@@ -361,6 +361,89 @@ func TestOCIFinalVerificationIsFailClosed(t *testing.T) {
 	assert.Contains(t, s, "AWS_REGION", "todos os campos do item 1Password devem ser validados")
 }
 
+func TestOCICutoverValidatesBeforeRetiringAWS(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
+	require.NoError(t, err)
+	s := string(script)
+
+	mainBody := regexp.MustCompile(`(?s)main\(\) \{(.*?)\n\}`).FindStringSubmatch(s)
+	require.Len(t, mainBody, 2, "funcao main nao encontrada")
+	createAt := strings.Index(mainBody[1], "ensure_customer_secret_key")
+	probeAt := strings.Index(mainBody[1], "verify_item_and_s3")
+	retireAt := strings.Index(mainBody[1], "retire_legacy_aws_key")
+	require.NotEqual(t, -1, createAt)
+	require.NotEqual(t, -1, probeAt)
+	require.NotEqual(t, -1, retireAt)
+	assert.Less(t, createAt, probeAt, "CSK deve ser criada antes do teste funcional")
+	assert.Less(t, probeAt, retireAt, "AWS so pode ser revogada depois do teste S3-compat")
+
+	retireBody := regexp.MustCompile(`(?s)retire_legacy_aws_key\(\) \{(.*?)\n\}`).FindStringSubmatch(s)
+	require.Len(t, retireBody, 2, "funcao retire_legacy_aws_key nao encontrada")
+	assert.Contains(t, retireBody[1], `oci_count == 1`, "cutover deve exigir uma CSK OCI validada")
+	assert.NotContains(t, retireBody[1], "aws_count + oci_count <= 1",
+		"coexistencia transitoria e necessaria para rollback seguro")
+}
+
+func TestOCIS3ProbeCleansAllVersions(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
+	require.NoError(t, err)
+	s := string(script)
+
+	assert.Contains(t, s, "cleanup_s3_probe_versions()", "probe precisa de cleanup dedicado")
+	assert.Contains(t, s, "list-object-versions", "cleanup precisa enumerar versoes e delete markers")
+	assert.Contains(t, s, `--version-id "$version_id"`, "cleanup precisa apagar cada versao explicitamente")
+	assert.Contains(t, s, "cleanup_on_exit", "cleanup precisa rodar tambem quando HEAD/PUT/GET/DELETE falhar")
+	assert.Contains(t, s, "ACTIVE_PROBE", "probe ativo precisa ficar registrado para o trap de EXIT")
+}
+
+// Comportamento: se o teste S3-compat falhar no meio, o trap de EXIT ainda
+// apaga a versao e o delete marker do objeto de verificacao, por version-id.
+func TestOCIS3ProbeFailureStillDeletesVersions(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	deleted := filepath.Join(t.TempDir(), "deleted")
+	cmd := exec.Command("bash", "-c", `
+set -euo pipefail
+export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
+source "$1"
+DELETED="$2"
+item_json() { printf '%s' '{"fields":[{"label":"username","value":"k1"},{"label":"password","value":"s"},{"label":"AWS_ENDPOINTS","value":"https://ns.compat.objectstorage.us-ashburn-1.oraclecloud.com"},{"label":"VIRTUAL_HOSTED_STYLE","value":"false"},{"label":"AWS_REGION","value":"us-ashburn-1"}]}'; }
+item_field_count() { echo 5; }
+aws() {
+  case "$*" in
+    *head-object*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+oci_cli() {
+  case "$*" in
+    *"customer-secret-key list"*) printf '%s' '{"data":[{"id":"k1","lifecycle-state":"ACTIVE"}]}' ;;
+    *list-object-versions*)
+      if [[ -s "$DELETED" ]]; then
+        printf '%s' '{"data":{"items":[]}}'
+      else
+        jq -n --arg p "$ACTIVE_PROBE" '{data:{items:[{name:$p,"version-id":"v-data"},{name:$p,"version-id":"v-marker","is-delete-marker":true}]}}'
+      fi ;;
+    *"object delete"*)
+      local arg prev=""
+      for arg in "$@"; do
+        [[ "$prev" == "--version-id" ]] && echo "$arg" >>"$DELETED"
+        prev="$arg"
+      done ;;
+    *) return 1 ;;
+  esac
+}
+verify_item_and_s3 user https://ns.compat.objectstorage.us-ashburn-1.oraclecloud.com ns
+`, "bash", filepath.Join(root, ownerApplyScript), deleted)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "falha no HEAD do objeto precisa abortar: %s", out)
+	body, readErr := os.ReadFile(deleted)
+	require.NoError(t, readErr, "trap nao apagou nenhuma versao: %s", out)
+	assert.Equal(t, "v-data\nv-marker\n", string(body), "trap precisa apagar versao e delete marker")
+}
+
 // Protecao dos buckets: versioning onde ha overwrite/delete, retention sem
 // lock no append-only, prevent_destroy em todos, nada publico.
 func TestOCILabBucketsProtection(t *testing.T) {
