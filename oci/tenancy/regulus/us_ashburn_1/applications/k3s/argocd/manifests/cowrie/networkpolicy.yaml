@@ -1,3 +1,17 @@
+# Default-deny do namespace inteiro: qualquer pod que apareca aqui (inclusive
+# um criado a mao para depurar) nasce sem ingress e sem egress. A politica
+# cowrie-isolation abaixo abre so a 2222 do Cowrie.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: honeypot
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
 # O Cowrie é, por definição, um processo que entrega shell a quem ataca. Ele
 # roda emulado (não executa comando de verdade), mas o pod continua sendo um
 # ponto de rede dentro do cluster — e o mesmo cluster hospeda ArgoCD, Longhorn e

@@ -3,11 +3,16 @@ kind: Namespace
 metadata:
   name: honeypot
   labels:
-    # Sem enforce baseline/restricted de propósito: as Pod Security Standards
-    # listam Host Ports entre os itens que o baseline proíbe, e este pod existe
-    # justamente para ocupar a porta 22 do node. O confinamento vem do
-    # securityContext do Deployment (não-root, sem capabilities, sem escalação)
-    # e da NetworkPolicy que corta o egress.
+    # enforce fica em privileged porque nao ha nivel intermediario: as Pod
+    # Security Standards proibem qualquer hostPort ja no baseline, e este pod
+    # existe para ocupar a porta 22 do node (o hostPort preserva o IP do
+    # atacante; NodePort nao alcanca a 22 e MetalLB L2 nao funciona com IP
+    # publico da OCI). Excecao aceita na auditoria OCI M6.
+    #
+    # Quem de fato restringe o namespace e a ValidatingAdmissionPolicy
+    # honeypot-pod-hardening (vap.yaml): perfil restricted + so o hostPort
+    # 22->2222. warn/audit em restricted deixam qualquer outro desvio visivel
+    # no apply e no audit log; hoje o unico aviso esperado e o hostPort.
     pod-security.kubernetes.io/enforce: privileged
-    pod-security.kubernetes.io/warn: baseline
-    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
