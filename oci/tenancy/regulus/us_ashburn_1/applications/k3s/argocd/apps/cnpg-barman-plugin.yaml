@@ -9,7 +9,7 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: default
+  project: oci-cnpg
   source:
     repoURL: https://cloudnative-pg.github.io/charts
     chart: plugin-barman-cloud

@@ -8,7 +8,7 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: default
+  project: oci-cert-manager
   sources:
     - repoURL: https://charts.jetstack.io
       chart: cert-manager
