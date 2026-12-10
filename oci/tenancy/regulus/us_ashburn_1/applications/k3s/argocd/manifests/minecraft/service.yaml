@@ -10,3 +10,7 @@ spec:
     - name: minecraft
       port: 25565
       targetPort: minecraft
+    # Porta somente ClusterIP; o IngressRouteTCP publica apenas `minecraft`.
+    - name: rcon
+      port: 25575
+      targetPort: rcon
