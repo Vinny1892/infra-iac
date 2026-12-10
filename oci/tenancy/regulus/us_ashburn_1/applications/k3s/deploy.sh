@@ -266,7 +266,7 @@ REMOTE_SCRIPT
   local i
   for i in $(seq 1 40); do
     if ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$server_ip" \
-         "kubectl get nodes --no-headers 2>/dev/null | grep -c ' Ready'" 2>/dev/null \
+         "sudo k3s kubectl get nodes --no-headers 2>/dev/null | grep -c ' Ready'" 2>/dev/null \
          | grep -q '^2$'; then
       echo "  cluster com 2 nodes Ready."
       return 0
@@ -729,7 +729,7 @@ wait_for_k3s() {
   echo "==> VM IP: $vm_ip — aguardando K3s ficar Ready (cloud-init)..." >&2
   local retries=60
   for i in $(seq 1 $retries); do
-    if $SSH "kubectl get nodes 2>/dev/null | grep -q ' Ready'" 2>/dev/null; then
+    if $SSH "sudo k3s kubectl get nodes 2>/dev/null | grep -q ' Ready'" 2>/dev/null; then
       echo "K3s pronto." >&2
       echo "$vm_ip"
       return 0

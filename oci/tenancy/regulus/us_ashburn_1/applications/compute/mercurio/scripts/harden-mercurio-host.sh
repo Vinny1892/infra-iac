@@ -7,10 +7,12 @@
 # roda com no-new-privileges), e o user_data da instancia nao pode mudar:
 # metadata nova forca REPLACEMENT na OCI e apagaria o /opt/data.
 #
-# Faz duas coisas, as duas idempotentes:
+# Faz tres coisas, todas idempotentes:
 #   1. sshd so com KEX pos-quantico (sntrup761x25519) e host key ed25519 — o
 #      mesmo drop-in que o `deploy.sh ssh-crypto` poe na regulus e na danebola;
-#   2. remove pins obsoletos de *.vinny.dev.br no /etc/hosts. O de
+#   2. religa unattended-upgrades e os timers apt-daily, que o user_data desliga
+#      no primeiro boot (corrida do lock do apt) e nunca devolvia (achado M8c);
+#   3. remove pins obsoletos de *.vinny.dev.br no /etc/hosts. O de
 #      grafana-mcp apontava para um IP privado antigo da regulus e deixava o MCP
 #      do Grafana inacessivel; alem disso, o Traefik agora so aceita ML-KEM, que
 #      o OpenSSL 3.0 daqui nao fala, entao o caminho tem de ser pelo Cloudflare.
@@ -37,6 +39,15 @@ if grep -qE '^[^#].*\.vinny\.dev\.br' /etc/hosts; then
 else
   echo "  nenhum pin de *.vinny.dev.br."
 fi
+
+echo "==> atualizacoes automaticas"
+# O runcmd do cloud-init so roda no primeiro boot, entao religar aqui persiste.
+systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+for unit in unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer; do
+  systemctl is-enabled --quiet "$unit" || { echo "ERROR: $unit nao esta enabled."; exit 1; }
+  systemctl is-active --quiet "$unit" || { echo "ERROR: $unit nao esta ativo."; exit 1; }
+done
+echo "  unattended-upgrades e timers apt enabled e ativos."
 
 echo "==> sshd (porta $PORT)"
 systemd-run --unit=mercurio-pqc-rollback --on-active=180 \

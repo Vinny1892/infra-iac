@@ -59,4 +59,22 @@ grep -q 'sudo test -r /etc/rancher/k3s/k3s.yaml' "$DEPLOY" || \
 grep -q 'systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer' "$INSTALL" || \
   fail "bootstrap nao religa atualizacoes automaticas"
 
+# Com o kubeconfig em 600, `kubectl` remoto como usuario comum nao le
+# /etc/rancher/k3s/k3s.yaml. Todo kubectl dentro de string enviada por SSH tem
+# de ser `sudo k3s kubectl`; kubectl local sempre passa --kubeconfig.
+for script in "$DEPLOY" "$GET_KUBECONFIG"; do
+  if grep -n -E '"[^"]*\bkubectl\b' "$script" \
+      | grep -v 'sudo k3s kubectl' \
+      | grep -v -- '--kubeconfig' \
+      | grep -v -E '^[0-9]+:[[:space:]]*#'; then
+    fail "$script roda kubectl remoto sem sudo (kubeconfig e 600)"
+  fi
+done
+
+grep -q 'systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer' "$MERCURIO" || \
+  fail "mercurio nao religa atualizacoes automaticas"
+# shellcheck disable=SC2016 # o $unit e literal do script verificado
+grep -q -F 'systemctl is-enabled --quiet "$unit"' "$MERCURIO" || \
+  fail "mercurio nao verifica is-enabled das atualizacoes automaticas"
+
 echo "PASS: hardening estatico do bootstrap OCI"
