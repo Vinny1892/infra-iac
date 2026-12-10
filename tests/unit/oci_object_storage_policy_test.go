@@ -13,6 +13,7 @@ package unit
 import (
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -264,12 +265,100 @@ func TestOCIStaticKeyCount(t *testing.T) {
 	assert.NotRegexp(t, regexp.MustCompile(`(?m)^\s*set\s+-[a-z]*x`), string(script), "set -x vazaria o segredo no log")
 	assert.NotContains(t, string(script), "--reveal\n", "o script nao imprime campos revelados")
 
+	var legacyCreators []string
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == ".terragrunt-cache" || d.Name() == ".terraform") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || filepath.Ext(path) != ".sh" {
+			return nil
+		}
+		body, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if strings.Contains(string(body), "iam create-access-key") {
+			rel, _ := filepath.Rel(root, path)
+			legacyCreators = append(legacyCreators, rel)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Empty(t, legacyCreators, "nenhum bootstrap pode recriar chave AWS legada: %v", legacyCreators)
+
 	unit, err := os.ReadFile(filepath.Join(root, objectStorageUnit))
 	require.NoError(t, err)
 	assert.Contains(t, string(unit), `can_use_customer_secret_keys = true`)
 	for _, capability := range []string{"can_use_api_keys", "can_use_auth_tokens", "can_use_console_password", "can_use_smtp_credentials"} {
 		assert.Regexp(t, regexp.MustCompile(capability+`\s*=\s*false`), string(unit), "usuario longhorn-backup nao pode ter %s", capability)
 	}
+}
+
+// --plan-only e estritamente read-only mesmo quando a unit ja convergiu. O
+// bug original retornava de apply_unit e seguia para a criacao da CSK.
+func TestOCIPlanOnlyNeverWrites(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	marker := filepath.Join(t.TempDir(), "write-called")
+	cmd := exec.Command("bash", "-c", `
+set -euo pipefail
+export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
+source "$1"
+PLAN_ONLY=1
+precheck() { :; }
+apply_unit() { :; }
+retire_legacy_aws_key() { touch "$2"; }
+ensure_customer_secret_key() { touch "$2"; }
+verify_deployment() { touch "$2"; }
+main
+test ! -e "$2"
+`, "bash", filepath.Join(root, ownerApplyScript), marker)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "--plan-only chamou caminho de escrita: %s", out)
+}
+
+func TestOCILifecycleIsLeastPrivilegeAndSkipsLiveLonghorn(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile(filepath.Join(repoRoot(t), objectStorageUnit))
+	require.NoError(t, err)
+	unit := string(body)
+
+	assert.NotContains(t, unit, "to manage object-family in tenancy\"",
+		"service de lifecycle nao pode ter manage amplo")
+	for _, permission := range []string{"BUCKET_INSPECT", "BUCKET_READ", "OBJECT_INSPECT", "OBJECT_DELETE", "OBJECT_VERSION_DELETE"} {
+		assert.Contains(t, unit, "request.permission='"+permission+"'", "permissao minima do lifecycle ausente: %s", permission)
+	}
+	assert.NotContains(t, unit, `resource "oci_objectstorage_object_lifecycle_policy" "longhorn"`,
+		"nao aplicar lifecycle deletion no backupstore vivo do Longhorn")
+}
+
+func TestOCILonghornCopyIsValidatedSinglePart(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	unit, err := os.ReadFile(filepath.Join(root, objectStorageUnit))
+	require.NoError(t, err)
+	docs, err := os.ReadFile(filepath.Join(root, "docs/OCI-APPLY-IAM-OBJECT-STORAGE.md"))
+	require.NoError(t, err)
+
+	longhornGrant := regexp.MustCompile(`(?m)^\s*"Allow \$\$\{local\.leo\} to manage objects.*bucket_longhorn.*$`).FindString(string(unit))
+	require.NotEmpty(t, longhornGrant)
+	assert.NotContains(t, longhornGrant, "OBJECT_OVERWRITE", "Leo nao recebe OVERWRITE permanente no Longhorn")
+	assert.Contains(t, string(docs), "--oos-upload-cutoff 5Gi", "cutover deve forcar PUT unico no inventario validado")
+	assert.Contains(t, string(docs), "5368709120", "preflight deve recusar objeto maior que o limite single-part de 5 GiB do rclone")
+}
+
+func TestOCIFinalVerificationIsFailClosed(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
+	require.NoError(t, err)
+	s := string(script)
+	assert.Contains(t, s, "verify_deployment()")
+	assert.NotContains(t, s, `|| echo "bucket`, "mismatch de bucket nao pode virar resumo verde")
+	assert.Contains(t, s, "s3api put-object", "verificacao precisa exercitar a credencial S3-compat")
+	assert.Contains(t, s, "AWS_REGION", "todos os campos do item 1Password devem ser validados")
 }
 
 // Protecao dos buckets: versioning onde ha overwrite/delete, retention sem

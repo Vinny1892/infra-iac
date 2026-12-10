@@ -101,8 +101,9 @@ generate "main" {
 
     # Backupstore do Longhorn (S3-compat, path-style). SEM retention rule: o
     # Longhorn reescreve .cfg e apaga blocos no prune, e a doc dele proibe
-    # retention no backupstore. A protecao e o versioning: se a CSK vazar, o
-    # que for apagado ou sobrescrito fica como versao antiga por 14 dias.
+    # retention ou lifecycle de delecao no backupstore vivo. A protecao e o
+    # versioning: se a CSK vazar, apagamentos e overwrites continuam recuperaveis;
+    # uma politica de expiracao so entra depois de suporte explicito do Longhorn.
     resource "oci_objectstorage_bucket" "longhorn" {
       compartment_id        = var.tenancy_ocid
       namespace             = local.namespace
@@ -149,11 +150,9 @@ generate "main" {
     # Lifecycle
     #
     # O servico de lifecycle age em nome do dono e precisa de policy propria na
-    # raiz. Forma exata da doc (usinglifecyclepolicies.htm, "Service
-    # Permissions"): filtrar por bucket/permissao ali so traria risco de o
-    # PutObjectLifecyclePolicy recusar e exigir um segundo apply humano, sem
-    # ganho de seguranca — o unico ator e o proprio servico, executando regras
-    # que so quem tem BUCKET_UPDATE (o dono) consegue escrever.
+    # raiz. A lista e a variante de menor privilegio documentada pela OCI,
+    # condicionada aos dois buckets que efetivamente recebem lifecycle. O bucket
+    # vivo do Longhorn fica fora: nenhuma delecao automatica sem suporte explicito.
     # ---------------------------------------------------------------------------
     resource "oci_identity_policy" "lifecycle_service" {
       compartment_id = var.tenancy_ocid
@@ -161,7 +160,7 @@ generate "main" {
       description    = "Permite ao servico de Object Storage executar as regras de lifecycle dos buckets do lab"
 
       statements = [
-        "Allow service objectstorage-us-ashburn-1 to manage object-family in tenancy",
+        "Allow service objectstorage-us-ashburn-1 to manage object-family in tenancy where all {any {target.bucket.name='$${local.bucket_tfstate}', target.bucket.name='$${local.bucket_mercurio}'}, any {request.permission='BUCKET_INSPECT', request.permission='BUCKET_READ', request.permission='OBJECT_INSPECT', request.permission='OBJECT_UPDATE_TIER', request.permission='OBJECT_DELETE', request.permission='OBJECT_VERSION_DELETE'}}",
       ]
     }
 
@@ -217,45 +216,6 @@ generate "main" {
       }
     }
 
-    resource "oci_objectstorage_object_lifecycle_policy" "longhorn" {
-      depends_on = [terraform_data.lifecycle_policy_propagation]
-      namespace  = local.namespace
-      bucket     = oci_objectstorage_bucket.longhorn.name
-
-      # So versoes ANTIGAS: o Longhorn nao as enxerga, entao nao viola a regra
-      # de "nada de retention/lifecycle sobre o backupstore vivo".
-      rules {
-        name        = "previous-versions-14d"
-        action      = "DELETE"
-        target      = "previous-object-versions"
-        time_amount = 14
-        time_unit   = "DAYS"
-        is_enabled  = true
-      }
-
-      # Tars legados do ai-memory copiados do S3 (o upload separado acaba; o
-      # backup novo e RecurringJob do Longhorn, em backupstore/).
-      rules {
-        name        = "legacy-ai-memory-daily-30d"
-        action      = "DELETE"
-        target      = "objects"
-        time_amount = 30
-        time_unit   = "DAYS"
-        is_enabled  = true
-        object_name_filter {
-          inclusion_prefixes = ["ai-memory/daily/"]
-        }
-      }
-
-      rules {
-        name        = "abort-multipart-2d"
-        action      = "ABORT"
-        target      = "multipart-uploads"
-        time_amount = 2
-        time_unit   = "DAYS"
-        is_enabled  = true
-      }
-    }
 
     # Teto de 3 GB: <= 8 diarios + <= 5 semanais de ate 230 MB. Ambos > 7 dias,
     # porque o lifecycle nao apaga objeto sob retention ativa.
@@ -325,7 +285,9 @@ generate "main" {
         "Allow $${local.leo} to manage objects in tenancy where all {target.bucket.name='$${local.bucket_tfstate}', any {request.permission='OBJECT_INSPECT', request.permission='OBJECT_READ', request.permission='OBJECT_CREATE', request.permission='OBJECT_OVERWRITE', request.permission='OBJECT_DELETE'}}",
         # Backup do mercurio: append-only. Sem OVERWRITE, sem DELETE.
         "Allow $${local.leo} to manage objects in tenancy where all {target.bucket.name='$${local.bucket_mercurio}', any {request.permission='OBJECT_INSPECT', request.permission='OBJECT_READ', request.permission='OBJECT_CREATE'}}",
-        # Copia inicial S3 -> OCI (rclone --immutable) e restore: so cria e le.
+        # Copia inicial S3 -> OCI e restore: so cria e le. O runbook valida que
+        # cada objeto cabe em PUT unico e fixa --oos-upload-cutoff 5Gi; multipart
+        # exigiria OVERWRITE e e recusado em vez de ampliar esta policy.
         "Allow $${local.leo} to manage objects in tenancy where all {target.bucket.name='$${local.bucket_longhorn}', any {request.permission='OBJECT_INSPECT', request.permission='OBJECT_READ', request.permission='OBJECT_CREATE'}}",
       ]
     }

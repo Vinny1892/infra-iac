@@ -24,19 +24,19 @@ criada.
 ## O que ele cria
 
 Unit `oci/tenancy/regulus/us_ashburn_1/identity/object-storage/`, toda na raiz
-da tenancy, como as outras units do lab. São 14 recursos, todos **create**:
+da tenancy, como as outras units do lab. São 13 recursos, todos **create**:
 
 | Bucket (Standard, privado) | Versioning | Retention | Lifecycle |
 |---|---|---|---|
 | `lab-tfstate` | Enabled | — | versões antigas de `*.lock` → 1 d; versões antigas → 365 d; multipart → 2 d |
-| `lab-longhorn-backup` | Enabled | — (a doc do Longhorn proíbe) | versões antigas → 14 d; `ai-memory/daily/` (legado) → 30 d; multipart → 2 d |
+| `lab-longhorn-backup` | Enabled | — (a doc do Longhorn proíbe) | **nenhum**; o bucket vivo não recebe deleção automática sem suporte explícito |
 | `lab-mercurio-backup` | Disabled | 7 d, **sem lock** | `daily/` → 8 d; `weekly/` → 29 d; multipart → 2 d |
 
 Os três têm `prevent_destroy`.
 
 | Policy | Principal | O que dá |
 |---|---|---|
-| `lab-objectstorage-lifecycle` | `service objectstorage-us-ashburn-1` | `manage object-family in tenancy`: é a forma exata da doc. O único ator é o serviço, executando regras que só o dono consegue escrever (`BUCKET_UPDATE`) |
+| `lab-objectstorage-lifecycle` | `service objectstorage-us-ashburn-1` | somente BUCKET_INSPECT/READ e OBJECT_INSPECT/UPDATE_TIER/DELETE/VERSION_DELETE, condicionados a `lab-tfstate` e `lab-mercurio-backup` |
 | `leo-mercurio-object-storage` | `dynamic-group leo-mercurio` | `read buckets` nos 3 buckets; objetos: `lab-tfstate` INSPECT/READ/CREATE/OVERWRITE/DELETE, `lab-mercurio-backup` e `lab-longhorn-backup` só INSPECT/READ/CREATE |
 | `lab-longhorn-backup` | `group lab-longhorn-backup` | `read buckets` + objetos INSPECT/READ/CREATE/OVERWRITE/DELETE, **só** em `lab-longhorn-backup` |
 
@@ -53,7 +53,8 @@ garante isso no CI.
 `longhorn-backup`. O Longhorn só fala S3, o k3s não tem workload identity e o
 principal do node está vetado (IMDS aberto aos pods). A CSK **não** é recurso
 Terraform, porque o segredo ficaria no state, que o Leo lê, e em todas as
-versões antigas do `lab-tfstate`. O script cria a CSK e grava direto em
+versões antigas do `lab-tfstate`. O script primeiro revoga a access key AWS legada, arquiva o item antigo e só
+então cria a CSK, portanto nunca há duas chaves ativas. Ele grava direto em
 `Lab-IAC / Longhorn OCI Object Storage`:
 
 | Campo | Conteúdo |
@@ -63,6 +64,26 @@ versões antigas do `lab-tfstate`. O script cria a CSK e grava direto em
 | `AWS_ENDPOINTS` | `https://<namespace>.compat.objectstorage.us-ashburn-1.oraclecloud.com` |
 | `VIRTUAL_HOSTED_STYLE` | `false` (path-style) |
 | `AWS_REGION` | `us-ashburn-1` |
+
+### Cópia inicial do Longhorn sem ampliar a policy do Leo
+
+Multipart no Object Storage exige `OBJECT_OVERWRITE`; o Leo não recebe essa
+permissão permanente no bucket do Longhorn. O inventário lido em 10/12/2026
+tinha maior objeto de **100.518.239 bytes**, abaixo do limite single-part de
+5 GiB do backend OCI do rclone. O card de migração deve repetir a guarda
+imediatamente antes da cópia e abortar se surgir objeto maior:
+
+```bash
+max_size="$(AWS_PROFILE=personal aws s3api list-objects-v2 \
+  --bucket backup-longhorn-k3s --query 'max(Contents[].Size)' --output text)"
+[ "$max_size" -le 5368709120 ] || { echo "objeto > 5 GiB: pare; não amplie IAM" >&2; exit 1; }
+rclone copy s3:backup-longhorn-k3s oci:lab-longhorn-backup \
+  --immutable --oos-upload-cutoff 5Gi
+```
+
+A guarda + cutoff força PUT único no inventário validado. Se o limite for
+ultrapassado, a migração para e volta ao desenho; não se concede OVERWRITE ao
+Leo e não se cria policy temporária que exigiria outro apply do dono.
 
 ## Custo (gate do CLAUDE.md) 💸
 
@@ -103,7 +124,10 @@ fora desta migração.
 4. `op` com sessão e acesso ao vault `Lab-IAC`.
 5. `identity/leo` com plan **sem diff**. Este apply só lê o nome do dynamic
    group de lá.
-6. Email do `longhorn-backup`: identity domains exigem email único. O script
+6. O usuário AWS legado `longhorn-backup-k3s` tem no máximo uma access key
+   ativa. O script precisa conseguir listá-la e revogá-la; qualquer estado com
+   duas chaves aborta antes de criar a CSK OCI.
+7. Email do `longhorn-backup`: identity domains exigem email único. O script
    deriva `<seu-usuario>+longhorn-backup@<seu-domínio>` do email do usuário
    dono. Para usar outro, exporte `LONGHORN_BACKUP_USER_EMAIL`. Nada disso
    aparece na saída nem vai para o git.
@@ -112,29 +136,24 @@ fora desta migração.
 
 1. Plan com guarda. Qualquer ação diferente de `create` (update, replace,
    destroy) aborta **antes** de aplicar. Saída:
-   `Plan: 14 recursos a criar, 0 alterar, 0 destruir`, mais a lista dos
+   `Plan: 13 recursos a criar, 0 alterar, 0 destruir`, mais a lista dos
    endereços.
 2. Confirmação: digite `aplicar`.
 3. Apply. Há uma espera de 90 s embutida (`terraform_data`) para a policy de
    serviço propagar antes do lifecycle. Se a OCI ainda recusar, o script espera
    120 s e repete sozinho (até 3 tentativas), sempre com a mesma guarda.
-4. A CSK é criada e gravada no item. Se o `op` falhar, o script apaga a CSK
+4. A chave AWS legada é revogada e seu item é arquivado. A CSK OCI é criada e
+   gravada no item. Se o `op` falhar, o script apaga a CSK
    recém-criada, para não deixar chave órfã, e pede para rodar de novo.
 5. Resumo, sem segredo, OCID ou namespace:
 
 ```
-=== Resumo (sem segredos, OCIDs ou namespace) ===
-bucket lab-tfstate: versioning=Enabled public=NoPublicAccess tier=Standard
-  lifecycle: previous-lock-versions-1d, previous-versions-365d, abort-multipart-2d
-bucket lab-longhorn-backup: versioning=Enabled public=NoPublicAccess tier=Standard
-  lifecycle: previous-versions-14d, legacy-ai-memory-daily-30d, abort-multipart-2d
-bucket lab-mercurio-backup: versioning=Disabled public=NoPublicAccess tier=Standard
-  retention append-only-7d: 7 DAYS locked=false
-  lifecycle: daily-8d, weekly-29d, abort-multipart-2d
-policies: lab-objectstorage-lifecycle, leo-mercurio-object-storage, lab-longhorn-backup
-usuario longhorn-backup: capabilities api_keys=false console=false csk=true
-customer secret keys do longhorn-backup: 1 (esperado: 1)
-item Lab-IAC/Longhorn OCI Object Storage: 4/4 campos preenchidos (...)
+=== Resumo verificado (sem segredos, OCIDs ou namespace) ===
+Terraform: 13 recursos convergentes; 0 alterar; 0 destruir
+Buckets: 3 privados; versioning/retention/lifecycle conferidos
+Policies: 3 conferidas pelo plan sem diff; lifecycle restrito a 2 buckets
+Chaves estaticas ativas: 1 OCI; 0 AWS legado
+1Password: 5/5 campos conferidos; teste S3-compat HEAD/PUT/GET/DELETE passou
 ```
 
 ## Como verificar depois (os agentes fazem; o dono não precisa)
@@ -145,15 +164,17 @@ item Lab-IAC/Longhorn OCI Object Storage: 4/4 campos preenchidos (...)
 - **Leo:** `PutObject` em `lab-mercurio-backup` funciona; sobrescrever ou apagar
   ali dá 403/409 (retention). Em `lab-tfstate`, escrever, sobrescrever e apagar
   funcionam, mas `DeleteObjectVersion` dá 403.
-- **Longhorn:** HEAD/LIST/PUT pelo S3-compat com a CSK. Vale no card do
-  Archimedes; o `pollInterval` fica em 6 h.
+- **Longhorn:** o próprio script falha se HEAD/PUT/GET/DELETE pelo S3-compat
+  com a CSK não funcionar ou se qualquer campo do item divergir.
 - O primeiro run do lifecycle pode levar até 24 h (doc da OCI).
 
 ## Rollback
 
-Não há nada de produção apontando para os buckets ainda: o state segue no S3 e
-o Longhorn ainda usa a AWS. O rollback só limpa o que foi criado e também é
-ação do dono:
+O state segue no S3. A chave AWS legada do Longhorn é revogada pelo apply. Por
+isso o rollback para a AWS **não** reativa chave antiga: exige uma nova access
+key AWS criada pelo dono **depois** de apagar a CSK OCI, mantendo no máximo uma
+chave ativa. O caminho preferido é corrigir para frente no card de cutover.
+O rollback dos recursos OCI também é ação do dono:
 
 1. **CSK:** `oci iam customer-secret-key delete --user-id <longhorn-backup> --customer-secret-key-id <id> --force`
    e arquivar o item `Lab-IAC/Longhorn OCI Object Storage`.
@@ -174,12 +195,20 @@ ação do dono:
 
 ## Riscos residuais
 
-- A CSK não expira. Rotação é sempre pelo dono, com sobreposição permitida pelo
-  limite de 2 por usuário: cria a nova, troca no item, apaga a velha.
+- **Janela de cutover do Longhorn:** o apply revoga a chave AWS para manter só
+  uma chave estática ativa. Do apply até o card que troca o `BackupTarget` e o
+  Secret para a OCI, os backups do Longhorn para o S3 falham e nenhum
+  `deploy.sh deploy`/`helms-only` deve rodar, porque o bootstrap agora só
+  materializa a credencial OCI. Os dados antigos continuam no S3 e a cópia usa
+  o profile `personal`, não a chave revogada. Mantenha a janela curta e agende
+  o apply junto do card de cutover.
+- A CSK não expira. Rotação futura precisa de runbook próprio; este cutover
+  proíbe sobreposição e mantém exatamente uma chave estática ativa.
 - O uid do Leo alcança o `Lab-IAC` pela Service Account do 1Password (R1, já
   aceito), e quem lê Secrets em `longhorn-system` lê a CSK.
-- Com a CSK vazada, o atacante apaga ou sobrescreve o backupstore, mas as
-  versões antigas ficam 14 dias. Falta um alarme de queda de objetos/bytes
-  (follow-up).
+- Com a CSK vazada, o atacante apaga ou sobrescreve o backupstore. O versioning
+  preserva o histórico, mas sem lifecycle de deleção automática; expiração só
+  entra depois de suporte explícito do Longhorn. Falta alarme de queda de
+  objetos/bytes (follow-up).
 - Enquanto o H1 não vier, o `read all-resources` do Leo ainda lê objetos de
   qualquer bucket. O segundo apply de IAM resolve isso.
