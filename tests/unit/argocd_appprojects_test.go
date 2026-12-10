@@ -68,7 +68,8 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 		"oci-networking":       {namespaces: []string{"external-dns", "metallb-system", "traefik"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "networking.k8s.io/IngressClass", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-observability":    {namespaces: []string{"kube-system", "monitoring"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-storage":          {namespaces: []string{"longhorn-system"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding", "scheduling.k8s.io/PriorityClass"}},
-		"oci-workloads":        {namespaces: []string{"ai-memory", "honeypot", "mcp", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
+		"oci-honeypot":         {namespaces: []string{"honeypot"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
+		"oci-workloads":        {namespaces: []string{"ai-memory", "mcp", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
 	}
 
 	if len(projects) != len(expected) {
