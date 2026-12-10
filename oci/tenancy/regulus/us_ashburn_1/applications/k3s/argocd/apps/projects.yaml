@@ -6,7 +6,17 @@
 # Allowlist derivada do que cada app realmente aplica: `helm template` das
 # versoes pinadas + `status.resources` das Applications vivas. Kind
 # cluster-scoped novo num chart => o sync falha com "not permitted in project";
-# acrescente aqui, conscientemente.
+# acrescente aqui, conscientemente. Para manifests locais (Applications de
+# `path`), o teste unitario TestOCIArgoCDLocalManifestsFitTheirProject pega o
+# erro no CI; para charts Helm, so o sync.
+#
+# RISCO RESIDUAL (herdado pelo M5b): este arquivo e sincronizado pelo root
+# (k3s-oci-apps, project oci-bootstrap, que pode criar AppProject em argocd).
+# Um push em master que edite este arquivo (ex.: '*') amplia qualquer project.
+# As allowlists contem erro acidental e Applications isoladas, nao um autor
+# malicioso com escrita em master; esse vetor so fecha com branch protection +
+# revisao obrigatoria (M5b) ou movendo os AppProjects para o caminho
+# `kubectl apply` do root-app.yaml.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -147,10 +157,20 @@ spec:
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace
+    # O repo nao declara mais ClusterRole(Binding) do minecraft (#45), mas o
+    # ArgoCD so faz prune de kinds permitidos: manter ate o prune de
+    # minecraft-backup-pv-read e remover em seguida.
     - group: rbac.authorization.k8s.io
       kind: ClusterRole
     - group: rbac.authorization.k8s.io
       kind: ClusterRoleBinding
+    # VAP minecraft-backup-longhorn-ownership (#45): restringe o SA do backup a
+    # objetos Longhorn minecraft-*. Project exclusivo do minecraft, entao a
+    # permissao de criar politica de admissao nao vaza para outros apps.
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
