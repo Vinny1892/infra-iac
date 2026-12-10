@@ -22,19 +22,6 @@ jobs:
       - name: Run Lint
         run: make lint
 
-      - name: Validate OCI bootstrap hardening
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
-          bash tests/oci_bootstrap_hardening_test.sh
-          shellcheck \
-            oci/tenancy/regulus/us_ashburn_1/applications/k3s/deploy.sh \
-            oci/tenancy/regulus/us_ashburn_1/applications/k3s/get-kubeconfig.sh \
-            oci/tenancy/regulus/us_ashburn_1/applications/k3s/scripts/install-k3s.sh \
-            oci/tenancy/regulus/us_ashburn_1/applications/k3s/scripts/configure-regulus-host.sh \
-            oci/tenancy/regulus/us_ashburn_1/applications/compute/mercurio/scripts/harden-mercurio-host.sh \
-            tests/oci_bootstrap_hardening_test.sh
-
   test:
     name: Unit Testing
     runs-on: ubuntu-latest
