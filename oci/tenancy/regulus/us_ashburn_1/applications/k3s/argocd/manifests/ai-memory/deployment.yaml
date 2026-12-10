@@ -28,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ai-memory
-          image: docker.io/akitaonrails/ai-memory:3.4.7
+          image: docker.io/akitaonrails/ai-memory:3.4.7@sha256:6d0c6b2e5e4cf34ee66634909db315494e8d92b5d5459e9c5eff977df5f1366a
           # Mesmo comando da imagem, com o config.toml versionado (ConfigMap).
           command: ["/usr/bin/tini", "--", "/usr/local/bin/ai-memory"]
           args: ["serve", "--transport", "http", "--bind", "0.0.0.0:49374", "--enable-web",

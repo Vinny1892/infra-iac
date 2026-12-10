@@ -29,7 +29,7 @@ spec:
               type: RuntimeDefault
           initContainers:
             - name: create-backup
-              image: docker.io/akitaonrails/ai-memory:3.4.7
+              image: docker.io/akitaonrails/ai-memory:3.4.7@sha256:6d0c6b2e5e4cf34ee66634909db315494e8d92b5d5459e9c5eff977df5f1366a
               env:
                 - name: AI_MEMORY_SERVER_URL
                   value: http://ai-memory.ai-memory.svc:49374

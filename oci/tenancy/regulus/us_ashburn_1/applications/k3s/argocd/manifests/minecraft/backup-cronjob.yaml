@@ -28,7 +28,7 @@ spec:
             - name: backup
               # Rancher/kubectl e distroless e nao contem /bin/sh. Esta imagem
               # tem kubectl e shell, alem de variante ARM64 para o no Ampere.
-              image: alpine/k8s:1.33.1
+              image: alpine/k8s:1.33.1@sha256:7f8133af0dd210cb5b168f889c5bc77dd65ecc935f3e3cb72d1b98ff96bfed40
               command:
                 - /bin/sh
                 - -ec

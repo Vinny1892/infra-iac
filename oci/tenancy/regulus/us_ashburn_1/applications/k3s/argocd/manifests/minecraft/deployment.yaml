@@ -31,7 +31,7 @@ spec:
       containers:
         - name: minecraft
           # Paper 26.1+ requer Java 25.
-          image: itzg/minecraft-server:java25
+          image: itzg/minecraft-server:java25@sha256:5942d0405e80b59d1116455587bbf5cfbc6d200bcb0d708e608eff5e89505867
           imagePullPolicy: IfNotPresent
           env:
             - name: EULA
