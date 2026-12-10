@@ -58,7 +58,7 @@ func decodeMinecraftDocs(t *testing.T, name string) []k8sDoc {
 	}
 }
 
-func contains(values []string, want string) bool {
+func containsMinecraftBackupValue(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {
 			return true
@@ -78,10 +78,10 @@ func TestMinecraftBackupRBACHasNoProxyExecOrClusterGrants(t *testing.T) {
 					t.Errorf("%s/%s must not grant %s", doc.Kind, doc.Metadata.Name, resource)
 				}
 			}
-			if contains(rule.Verbs, "delete") && !(len(rule.Resources) == 1 && rule.Resources[0] == "snapshots") {
+			if containsMinecraftBackupValue(rule.Verbs, "delete") && !(len(rule.Resources) == 1 && rule.Resources[0] == "snapshots") {
 				t.Errorf("%s/%s may delete only Longhorn snapshots, got %v", doc.Kind, doc.Metadata.Name, rule.Resources)
 			}
-			if contains(rule.Verbs, "*") || contains(rule.Resources, "*") {
+			if containsMinecraftBackupValue(rule.Verbs, "*") || containsMinecraftBackupValue(rule.Resources, "*") {
 				t.Errorf("%s/%s must not use wildcards", doc.Kind, doc.Metadata.Name)
 			}
 		}
