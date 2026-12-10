@@ -157,13 +157,8 @@ spec:
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace
-    # O repo nao declara mais ClusterRole(Binding) do minecraft (#45), mas o
-    # ArgoCD so faz prune de kinds permitidos: manter ate o prune de
-    # minecraft-backup-pv-read e remover em seguida.
-    - group: rbac.authorization.k8s.io
-      kind: ClusterRole
-    - group: rbac.authorization.k8s.io
-      kind: ClusterRoleBinding
+    # Sem ClusterRole(Binding): o RBAC do backup e so Role/RoleBinding
+    # namespaced. O orfao minecraft-backup-pv-read (#45) ja foi podado.
     # VAP minecraft-backup-longhorn-ownership (#45): restringe o SA do backup a
     # objetos Longhorn minecraft-*. Project exclusivo do minecraft, entao a
     # permissao de criar politica de admissao nao vaza para outros apps.
