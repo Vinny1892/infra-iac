@@ -256,11 +256,36 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: ai-memory
     - server: https://kubernetes.default.svc
-      namespace: honeypot
-    - server: https://kubernetes.default.svc
       namespace: mcp
     - server: https://kubernetes.default.svc
       namespace: teamspeak
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace
+---
+# Projeto proprio do Cowrie (OCI M6). O honeypot precisa de uma
+# ValidatingAdmissionPolicy (recurso de cluster) que substitui o enforce do PSA
+# que o hostPort 22 impede. Abrir VAP no oci-workloads daria a ai-memory, mcp e
+# teamspeak o poder de criar politicas de admissao para o cluster inteiro; aqui
+# o poder fica restrito a um unico app, com destino so no namespace honeypot.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-honeypot
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Cowrie honeypot plus its admission policy.
+  sourceRepos:
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: honeypot
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
