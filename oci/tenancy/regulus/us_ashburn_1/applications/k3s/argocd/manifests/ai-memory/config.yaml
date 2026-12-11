@@ -72,6 +72,12 @@ data:
 
     [auth]
     secure_cookie = true
+    # Projeto novo nasce `restricted` (so root, criador e grants). Acesso dos
+    # agentes vem de grants por workspace (all_projects), que cobrem projetos
+    # futuros. Fecha o vazamento de projetos novos de `principia` para os bots
+    # e de `pessoal`/`hermes` para o token do Claude Duet. Decisao Leo/Vinicius
+    # 2026-12-11 (t_0b29f71c, t_8aa6afa0). `_global` e `scratch` seguem open.
+    new_projects_restricted = true
     # token_pepper vem de AI_MEMORY_AUTH__TOKEN_PEPPER (1Password), nunca do git.
 
     # Primario: openai-oauth (AI_MEMORY_LLM_PROVIDER no Deployment). Quando ele
