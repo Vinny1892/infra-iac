@@ -2,8 +2,8 @@
 # Busca o kubeconfig do k3s pelo caminho privado e o grava apontando para a API.
 #
 # SSH (62222) e a API (6443) so sao alcancaveis pela VCN. Rode de dentro dela
-# (mercurio) ou com tunel do OCI Bastion — ver "Caminho de administracao" no
-# CLAUDE.md.
+# (mercurio) ou com tunel do OCI Bastion — ver o cabecalho de
+# scripts/oci-owner-apply.sh.
 #
 # Variaveis:
 #   K3S_USE_MERCURIO_KEY=true  usa op://Lab-IAC/Mercurio SSH (agentes no mercurio);

@@ -35,7 +35,7 @@ dependency "vcn" {
 #
 # Aplicar esta unit exige permissao `manage bastion-family`, que o instance
 # principal do mercurio NAO tem (de proposito): quem aplica e o operador, com a
-# chave de API dele. Runbook completo no CLAUDE.md, "Caminho de administracao".
+# chave de API dele. Comando unico do dono e uso do tunel: scripts/oci-owner-apply.sh.
 generate "main" {
   path      = "main.tf"
   if_exists = "overwrite_terragrunt"
