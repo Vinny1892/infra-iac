@@ -63,7 +63,7 @@ data:
     mid_session = "follow-cwd"
 
     # Servidor multiusuario: habilita um perfil privado por operador,
-    # compartilhado entre todos os projetos desse usuario. Em ai-memory 3.4.7,
+    # compartilhado entre todos os projetos desse usuario. Desde ai-memory 3.4.7,
     # `share` e enum; "user" permite scope = "profile" sem dar escrita em
     # default/_global para todos os agentes.
     [profile]

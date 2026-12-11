@@ -28,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ai-memory
-          image: docker.io/akitaonrails/ai-memory:3.4.7@sha256:6d0c6b2e5e4cf34ee66634909db315494e8d92b5d5459e9c5eff977df5f1366a
+          image: docker.io/akitaonrails/ai-memory:3.7.4@sha256:232f0eae25bb1de9168d861ee6e44e86293189967a9fe58920b3c2aef1defc18
           # Mesmo comando da imagem, com o config.toml versionado (ConfigMap).
           command: ["/usr/bin/tini", "--", "/usr/local/bin/ai-memory"]
           args: ["serve", "--transport", "http", "--bind", "0.0.0.0:49374", "--enable-web",
@@ -66,7 +66,7 @@ spec:
                   key: api-key
             - name: AI_MEMORY_CONSOLIDATE_ON_SESSION_END
               value: "true"
-            # Com usuario humano (login /web) e bind 0.0.0.0, o 3.4.7 recusa
+            # Com usuario humano (login /web) e bind 0.0.0.0, o servidor (>=3.4.7) recusa
             # subir sem cookie Secure. O /web so e servido por HTTPS
             # (Cloudflare strict -> Traefik), entao Secure e o correto. Sem
             # isto o pod entra em CrashLoopBackOff no primeiro restart.
