@@ -101,9 +101,9 @@ generate "main" {
 
     # Backupstore do Longhorn (S3-compat, path-style). SEM retention rule: o
     # Longhorn reescreve .cfg e apaga blocos no prune, e a doc dele proibe
-    # retention ou lifecycle de delecao no backupstore vivo. A protecao e o
-    # versioning: se a CSK vazar, apagamentos e overwrites continuam recuperaveis;
-    # uma politica de expiracao so entra depois de suporte explicito do Longhorn.
+    # retention no backupstore. A protecao e o versioning: se a CSK vazar,
+    # apagamentos e overwrites continuam recuperaveis por 14 dias. O lifecycle
+    # abaixo so expira versoes NAO atuais; a versao atual nunca e tocada.
     resource "oci_objectstorage_bucket" "longhorn" {
       compartment_id        = var.tenancy_ocid
       namespace             = local.namespace
@@ -150,9 +150,13 @@ generate "main" {
     # Lifecycle
     #
     # O servico de lifecycle age em nome do dono e precisa de policy propria na
-    # raiz. A lista e a variante de menor privilegio documentada pela OCI,
-    # condicionada aos dois buckets que efetivamente recebem lifecycle. O bucket
-    # vivo do Longhorn fica fora: nenhuma delecao automatica sem suporte explicito.
+    # raiz. A statement e, literalmente, a variante de menor privilegio
+    # documentada pela OCI (usinglifecyclepolicies.htm, "Service Permissions"):
+    # so `request.permission`, sem filtro de bucket. `target.bucket.name` nao
+    # aparece na doc para o principal de servico e, se a OCI o avaliasse de
+    # outro jeito, o lifecycle falharia no apply e forcaria um segundo apply do
+    # dono. O escopo efetivo segue restrito: o servico so executa as regras que
+    # o dono grava em cada bucket, e os tres buckets do lab tem lifecycle.
     # ---------------------------------------------------------------------------
     resource "oci_identity_policy" "lifecycle_service" {
       compartment_id = var.tenancy_ocid
@@ -160,7 +164,7 @@ generate "main" {
       description    = "Permite ao servico de Object Storage executar as regras de lifecycle dos buckets do lab"
 
       statements = [
-        "Allow service objectstorage-us-ashburn-1 to manage object-family in tenancy where all {any {target.bucket.name='$${local.bucket_tfstate}', target.bucket.name='$${local.bucket_mercurio}'}, any {request.permission='BUCKET_INSPECT', request.permission='BUCKET_READ', request.permission='OBJECT_INSPECT', request.permission='OBJECT_UPDATE_TIER', request.permission='OBJECT_DELETE', request.permission='OBJECT_VERSION_DELETE'}}",
+        "Allow service objectstorage-us-ashburn-1 to manage object-family in tenancy where any {request.permission='BUCKET_INSPECT', request.permission='BUCKET_READ', request.permission='OBJECT_INSPECT', request.permission='OBJECT_UPDATE_TIER', request.permission='OBJECT_DELETE', request.permission='OBJECT_VERSION_DELETE'}",
       ]
     }
 
@@ -216,6 +220,36 @@ generate "main" {
       }
     }
 
+    # Backupstore vivo do Longhorn: so versoes NAO atuais (deixadas pelo
+    # overwrite de .cfg e pelo prune) expiram, 14 dias depois de virarem
+    # antigas — a janela de recuperacao se a CSK vazar. Nenhuma regra com
+    # target "objects": a versao atual de cada objeto nunca e apagada, entao o
+    # Longhorn segue enxergando o backupstore inteiro. Sem isso, com
+    # versioning, a poda do Longhorn nao libera espaco e o bucket cresce sem
+    # limite.
+    resource "oci_objectstorage_object_lifecycle_policy" "longhorn" {
+      depends_on = [terraform_data.lifecycle_policy_propagation]
+      namespace  = local.namespace
+      bucket     = oci_objectstorage_bucket.longhorn.name
+
+      rules {
+        name        = "previous-versions-14d"
+        action      = "DELETE"
+        target      = "previous-object-versions"
+        time_amount = 14
+        time_unit   = "DAYS"
+        is_enabled  = true
+      }
+
+      rules {
+        name        = "abort-multipart-2d"
+        action      = "ABORT"
+        target      = "multipart-uploads"
+        time_amount = 2
+        time_unit   = "DAYS"
+        is_enabled  = true
+      }
+    }
 
     # Teto de 3 GB: <= 8 diarios + <= 5 semanais de ate 230 MB. Ambos > 7 dias,
     # porque o lifecycle nao apaga objeto sob retention ativa.
@@ -344,7 +378,8 @@ generate "main" {
       statements = [
         "Allow group $${oci_identity_group.longhorn_backup.name} to read buckets in tenancy where target.bucket.name='$${local.bucket_longhorn}'",
         # CREATE+OVERWRITE tambem cobrem multipart. DELETE e o prune do
-        # Longhorn; com versioning, vira delete marker recuperavel por 14 dias.
+        # Longhorn; com versioning, vira delete marker e a versao antiga fica
+        # recuperavel por 14 dias (lifecycle previous-versions-14d).
         "Allow group $${oci_identity_group.longhorn_backup.name} to manage objects in tenancy where all {target.bucket.name='$${local.bucket_longhorn}', any {request.permission='OBJECT_INSPECT', request.permission='OBJECT_READ', request.permission='OBJECT_CREATE', request.permission='OBJECT_OVERWRITE', request.permission='OBJECT_DELETE'}}",
       ]
     }

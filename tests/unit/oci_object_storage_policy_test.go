@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -320,19 +321,125 @@ test ! -e "$2"
 	require.NoError(t, err, "--plan-only chamou caminho de escrita: %s", out)
 }
 
-func TestOCILifecycleIsLeastPrivilegeAndSkipsLiveLonghorn(t *testing.T) {
+func TestOCILifecycleIsLeastPrivilegeAndUsesSupportedServicePolicy(t *testing.T) {
 	t.Parallel()
 	body, err := os.ReadFile(filepath.Join(repoRoot(t), objectStorageUnit))
 	require.NoError(t, err)
 	unit := string(body)
 
-	assert.NotContains(t, unit, "to manage object-family in tenancy\"",
-		"service de lifecycle nao pode ter manage amplo")
-	for _, permission := range []string{"BUCKET_INSPECT", "BUCKET_READ", "OBJECT_INSPECT", "OBJECT_DELETE", "OBJECT_VERSION_DELETE"} {
-		assert.Contains(t, unit, "request.permission='"+permission+"'", "permissao minima do lifecycle ausente: %s", permission)
+	servicePolicy := regexp.MustCompile(`(?m)^\s*"Allow service objectstorage-us-ashburn-1 to manage object-family.*$`).FindString(unit)
+	require.NotEmpty(t, servicePolicy, "policy do servico de lifecycle ausente")
+	assert.NotContains(t, servicePolicy, "target.bucket.name",
+		"filtro de bucket nao e suportado de forma confiavel na policy do servico")
+	// Forma documentada pela OCI (usinglifecyclepolicies.htm, Service
+	// Permissions): um unico `where any {...}` com a lista fechada de seis
+	// permissoes, nada alem disso.
+	assert.Regexp(t, regexp.MustCompile(`to manage object-family in tenancy where any \{[^{}]+\}",?$`), strings.TrimSpace(servicePolicy),
+		"policy do servico deve usar so o filtro documentado request.permission")
+	var perms []string
+	for _, m := range permissionCond.FindAllStringSubmatch(servicePolicy, -1) {
+		perms = append(perms, m[1])
 	}
-	assert.NotContains(t, unit, `resource "oci_objectstorage_object_lifecycle_policy" "longhorn"`,
-		"nao aplicar lifecycle deletion no backupstore vivo do Longhorn")
+	assert.ElementsMatch(t, []string{"BUCKET_INSPECT", "BUCKET_READ", "OBJECT_INSPECT", "OBJECT_UPDATE_TIER", "OBJECT_DELETE", "OBJECT_VERSION_DELETE"}, perms,
+		"policy do servico precisa exatamente da lista minima documentada")
+}
+
+func TestOCILonghornLifecycleExpiresOnlyPreviousVersionsAndAbortsMultipart(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile(filepath.Join(repoRoot(t), objectStorageUnit))
+	require.NoError(t, err)
+	unit := string(body)
+
+	block := regexp.MustCompile(`(?s)resource "oci_objectstorage_object_lifecycle_policy" "longhorn" \{(.*?)\n    \}`).FindStringSubmatch(unit)
+	require.Len(t, block, 2, "lifecycle do bucket Longhorn ausente")
+	assert.Contains(t, block[1], `name        = "previous-versions-14d"`)
+	assert.Regexp(t, regexp.MustCompile(`(?s)target\s*=\s*"previous-object-versions".*?time_amount\s*=\s*14`), block[1])
+	assert.Contains(t, block[1], `name        = "abort-multipart-2d"`)
+	assert.Regexp(t, regexp.MustCompile(`(?s)target\s*=\s*"multipart-uploads".*?time_amount\s*=\s*2`), block[1])
+	assert.NotRegexp(t, regexp.MustCompile(`target\s*=\s*"objects"`), block[1],
+		"lifecycle do Longhorn nao pode apagar a versao atual")
+}
+
+func TestOCIPrecheckProvesLegacyAWSKeyCanBeRetiredBeforeOCIWrite(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
+	require.NoError(t, err)
+	s := string(script)
+
+	precheckBody := regexp.MustCompile(`(?s)precheck\(\) \{(.*?)\n\}`).FindStringSubmatch(s)
+	require.Len(t, precheckBody, 2, "funcao precheck nao encontrada")
+	assert.Contains(t, precheckBody[1], "precheck_legacy_aws_key_retirement",
+		"precheck deve provar ListAccessKeys/DeleteAccessKey antes do apply OCI")
+
+	mainBody := regexp.MustCompile(`(?s)main\(\) \{(.*?)\n\}`).FindStringSubmatch(s)
+	require.Len(t, mainBody, 2, "funcao main nao encontrada")
+	assert.Less(t, strings.Index(mainBody[1], "precheck"), strings.Index(mainBody[1], "apply_unit"),
+		"precheck IAM precisa ocorrer antes de qualquer write OCI")
+}
+
+// Executa precheck_legacy_aws_key_retirement com um `aws` falso. Devolve a
+// saida combinada, o erro e o log de chamadas do `aws`.
+func runAWSRetirementPrecheck(t *testing.T, listOut string, listRC int, deleteOut string, deleteRC int) (string, error, string) {
+	t.Helper()
+	calls := filepath.Join(t.TempDir(), "aws-calls")
+	cmd := exec.Command("bash", "-c", `
+set -euo pipefail
+export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
+source "$1"
+CALLS="$2" LIST_OUT="$3" LIST_RC="$4" DELETE_OUT="$5" DELETE_RC="$6"
+aws() {
+  echo "$*" >>"$CALLS"
+  case "$*" in
+    *"iam list-access-keys"*) printf '%s' "$LIST_OUT"; return "$LIST_RC" ;;
+    *"iam delete-access-key"*) printf '%s' "$DELETE_OUT" >&2; return "$DELETE_RC" ;;
+    *) return 99 ;;
+  esac
+}
+oci_cli() { echo "OCI_WRITE $*" >>"$CALLS"; return 99; }
+precheck_legacy_aws_key_retirement
+`, "bash", filepath.Join(repoRoot(t), ownerApplyScript), calls,
+		listOut, strconv.Itoa(listRC), deleteOut, strconv.Itoa(deleteRC))
+	out, err := cmd.CombinedOutput()
+	log, _ := os.ReadFile(calls)
+	return string(out), err, string(log)
+}
+
+func TestOCIPrecheckAWSRetirementPassesWhenDeleteIsAuthorized(t *testing.T) {
+	t.Parallel()
+	out, err, calls := runAWSRetirementPrecheck(t, "AKIALEGACYKEY0000001", 0,
+		"An error occurred (NoSuchEntity) when calling the DeleteAccessKey operation: not found", 254)
+	require.NoError(t, err, "IAM autorizado deve passar: %s", out)
+	assert.Contains(t, calls, "iam list-access-keys")
+	assert.Contains(t, calls, "iam delete-access-key")
+	assert.NotContains(t, calls, "--access-key-id AKIALEGACYKEY0000001",
+		"precheck nunca pode apagar a chave real")
+	assert.NotContains(t, calls, "OCI_WRITE")
+}
+
+func TestOCIPrecheckAWSRetirementFailsWhenDeleteIsDenied(t *testing.T) {
+	t.Parallel()
+	out, err, calls := runAWSRetirementPrecheck(t, "AKIALEGACYKEY0000001", 0,
+		"An error occurred (AccessDenied) when calling the DeleteAccessKey operation: User: arn:aws:iam::123456789012:user/owner is not authorized", 254)
+	require.Error(t, err, "DeleteAccessKey negado precisa abortar: %s", out)
+	assert.Contains(t, out, "DeleteAccessKey")
+	assert.NotContains(t, out, "arn:aws:iam::123456789012", "erro da AWS nao pode vazar ARN/conta")
+	assert.NotContains(t, out, "AKIALEGACYKEY0000001", "precheck nao imprime access key id")
+	assert.NotContains(t, calls, "OCI_WRITE")
+}
+
+func TestOCIPrecheckAWSRetirementFailsWhenListIsDenied(t *testing.T) {
+	t.Parallel()
+	out, err, calls := runAWSRetirementPrecheck(t,
+		"An error occurred (AccessDenied) when calling the ListAccessKeys operation", 254, "", 0)
+	require.Error(t, err, "ListAccessKeys negado precisa abortar: %s", out)
+	assert.NotContains(t, calls, "iam delete-access-key", "sem listar nao ha como escolher id inexistente")
+}
+
+func TestOCIPrecheckAWSRetirementFailsWithTwoActiveKeys(t *testing.T) {
+	t.Parallel()
+	out, err, _ := runAWSRetirementPrecheck(t, "AKIALEGACYKEY0000001	AKIALEGACYKEY0000002", 0,
+		"An error occurred (NoSuchEntity)", 254)
+	require.Error(t, err, "duas chaves ativas precisam abortar antes do apply: %s", out)
 }
 
 func TestOCILonghornCopyIsValidatedSinglePart(t *testing.T) {

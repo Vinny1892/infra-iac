@@ -3,7 +3,9 @@
 # (Vinicius), com a API key dele. Runbook: docs/OCI-APPLY-IAM-OBJECT-STORAGE.md
 #
 # Faz, nesta ordem, e e idempotente (rodar de novo nao cria nada a mais):
-#   1. pre-checagens (ferramentas, API key do dono, profile AWS do state, 1Password);
+#   1. pre-checagens (ferramentas, API key do dono, profile AWS do state,
+#      IAM AWS para aposentar a chave legada, 1Password) — tudo antes de
+#      qualquer escrita na OCI;
 #   2. plan da unit identity/object-storage com guarda: aborta se houver
 #      qualquer destroy/replace/update — o esperado e so create (ou nada);
 #   3. apply do plan salvo (repete sozinho se a policy de servico ainda nao
@@ -36,6 +38,11 @@ AWS_STATE_PROFILE="${AWS_STATE_PROFILE:-personal}"
 OCI_CLI_PROFILE="${OCI_CLI_PROFILE:-DEFAULT}"
 OCI_CONFIG_FILE="${OCI_CLI_CONFIG_FILE:-$HOME/.oci/config}"
 MAX_APPLY_ATTEMPTS=3
+# Access key id bem formado que nao pertence a ninguem. O precheck tenta
+# apaga-lo: a AWS avalia a autorizacao antes de procurar a chave, entao
+# AccessDenied prova falta de iam:DeleteAccessKey e NoSuchEntity prova que a
+# credencial ativa pode revogar a chave legada — sem tocar na chave real.
+AWS_IAM_PROBE_KEY_ID="AKIAZZZZZZZZZZZZZZZZ"
 
 ASSUME_YES=0
 PLAN_ONLY=0
@@ -115,6 +122,10 @@ precheck() {
   AWS_PROFILE="$AWS_STATE_PROFILE" aws sts get-caller-identity >/dev/null 2>&1 \
     || die "profile AWS '$AWS_STATE_PROFILE' (backend do state) nao autentica"
   export AWS_PROFILE="$AWS_STATE_PROFILE"
+
+  # O cutover so revoga a chave AWS depois de criar a CSK. Se o IAM da AWS
+  # falhasse ali, cada rerun pararia no mesmo ponto com a OCI ja escrita.
+  precheck_legacy_aws_key_retirement
 
   op whoami >/dev/null 2>&1 || die "1Password CLI sem sessao (eval \$(op signin))"
   op vault get "$VAULT" >/dev/null 2>&1 || die "sem acesso ao vault $VAULT"
@@ -234,6 +245,33 @@ active_aws_key_ids() {
   else
     die "nao foi possivel verificar as access keys do usuario AWS legado"
   fi
+}
+
+# Prova, sem efeito colateral, que a credencial AWS ativa executa o IAM do
+# cutover: iam:ListAccessKeys (lista real) e iam:DeleteAccessKey (tentativa
+# num id que nao existe). Roda no precheck, antes de qualquer escrita na OCI.
+# Nao imprime a mensagem da AWS (traz ARN/conta) nem access key id.
+precheck_legacy_aws_key_retirement() {
+  local aws_ids aws_count out
+  log "Conferindo IAM da AWS para aposentar a chave legada ($LEGACY_AWS_USER)"
+  aws_ids="$(active_aws_key_ids)"
+  aws_count=0
+  [[ -z "$aws_ids" ]] || aws_count="$(wc -w <<<"$aws_ids" | tr -d ' ')"
+  (( aws_count <= 1 )) || die "usuario AWS legado tem mais de uma access key ativa; resolva antes do apply"
+  [[ " $aws_ids " != *" $AWS_IAM_PROBE_KEY_ID "* ]] || die "id de sonda colide com uma chave real; nada foi feito"
+
+  if out="$(AWS_PROFILE="$AWS_STATE_PROFILE" aws iam delete-access-key --user-name "$LEGACY_AWS_USER" \
+    --access-key-id "$AWS_IAM_PROBE_KEY_ID" 2>&1)"; then
+    die "sonda de iam:DeleteAccessKey retornou sucesso inesperado; pare e investigue"
+  fi
+  case "$out" in
+    *NoSuchEntity*) ;;
+    *AccessDenied*|*UnauthorizedOperation*|*"not authorized"*)
+      die "credencial AWS ativa (profile $AWS_STATE_PROFILE) sem iam:DeleteAccessKey em $LEGACY_AWS_USER; nada foi escrito na OCI" ;;
+    *)
+      die "nao foi possivel provar iam:DeleteAccessKey em $LEGACY_AWS_USER (erro AWS omitido); nada foi escrito na OCI" ;;
+  esac
+  out=""
 }
 
 retire_legacy_aws_key() {
@@ -426,13 +464,12 @@ verify_deployment() {
   done
 
   verify_lifecycle_names "$ns" lab-tfstate "abort-multipart-2d,previous-lock-versions-1d,previous-versions-365d"
+  verify_lifecycle_names "$ns" lab-longhorn-backup "abort-multipart-2d,previous-versions-14d"
   verify_lifecycle_names "$ns" lab-mercurio-backup "abort-multipart-2d,daily-8d,weekly-29d"
-  local lifecycle_err
-  if lifecycle_err="$(oci_cli os object-lifecycle-policy get --namespace-name "$ns" --bucket-name lab-longhorn-backup 2>&1 >/dev/null)"; then
-    die "bucket vivo do Longhorn tem lifecycle inesperado"
-  fi
-  [[ "$lifecycle_err" == *NotFound* || "$lifecycle_err" == *404* ]] \
-    || die "nao foi possivel confirmar a ausencia de lifecycle no bucket do Longhorn"
+  # No bucket vivo do Longhorn, nenhuma regra pode mirar a versao atual.
+  oci_cli os object-lifecycle-policy get --namespace-name "$ns" --bucket-name lab-longhorn-backup 2>/dev/null \
+    | jq -e '[.data.items[] | select(.target == "objects")] | length == 0' >/dev/null \
+    || die "lifecycle do Longhorn apagaria versao atual"
 
   [[ "$(active_oci_csk_count "$user_id")" -eq 1 ]] || die "esperada exatamente uma CSK OCI ativa"
   [[ -z "$(active_aws_key_ids)" ]] || die "chave AWS legada ainda esta ativa"
@@ -443,9 +480,9 @@ verify_deployment() {
 
   echo
   echo "=== Resumo verificado (sem segredos, OCIDs ou namespace) ==="
-  echo "Terraform: 13 recursos convergentes; 0 alterar; 0 destruir"
+  echo "Terraform: 14 recursos convergentes; 0 alterar; 0 destruir"
   echo "Buckets: 3 privados; versioning/retention/lifecycle conferidos"
-  echo "Policies: 3 conferidas pelo plan sem diff; lifecycle restrito a 2 buckets"
+  echo "Policies: 3 conferidas pelo plan sem diff; lifecycle so com request.permission (forma documentada)"
   echo "Chaves estaticas ativas: 1 OCI; 0 AWS legado"
   echo "1Password: 5/5 campos conferidos; teste S3-compat HEAD/PUT/GET/DELETE passou"
 }

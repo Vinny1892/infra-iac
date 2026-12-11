@@ -24,19 +24,35 @@ criada.
 ## O que ele cria
 
 Unit `oci/tenancy/regulus/us_ashburn_1/identity/object-storage/`, toda na raiz
-da tenancy, como as outras units do lab. São 13 recursos, todos **create**:
+da tenancy, como as outras units do lab. São 14 recursos, todos **create**
+(os 13 da revisão anterior + o lifecycle do `lab-longhorn-backup`):
 
 | Bucket (Standard, privado) | Versioning | Retention | Lifecycle |
 |---|---|---|---|
 | `lab-tfstate` | Enabled | — | versões antigas de `*.lock` → 1 d; versões antigas → 365 d; multipart → 2 d |
-| `lab-longhorn-backup` | Enabled | — (a doc do Longhorn proíbe) | **nenhum**; o bucket vivo não recebe deleção automática sem suporte explícito |
+| `lab-longhorn-backup` | Enabled | — (a doc do Longhorn proíbe) | só versões **não atuais** → 14 d; multipart → 2 d. Nenhuma regra mira a versão atual |
 | `lab-mercurio-backup` | Disabled | 7 d, **sem lock** | `daily/` → 8 d; `weekly/` → 29 d; multipart → 2 d |
 
 Os três têm `prevent_destroy`.
 
+**Por que o Longhorn ganhou lifecycle:** com versioning, cada overwrite de
+`.cfg` e cada bloco podado viram versão antiga. Sem expiração, a poda do
+Longhorn não libera espaço e o bucket cresce sem limite. A doc do Longhorn
+proíbe *retention* no backupstore, não a expiração de versões antigas. A regra
+`previous-versions-14d` só age sobre versões não atuais, então o Longhorn
+continua vendo o backupstore inteiro. Os 14 dias são a janela de recuperação
+caso a CSK vaze.
+
+**Por que a policy de serviço não filtra bucket:** a statement é a variante
+de menor privilégio publicada em *Object Lifecycle Management → Service
+Permissions*. Ela usa só `request.permission`. O filtro `target.bucket.name`
+para o principal de serviço não aparece na doc e nunca foi testado ao vivo. Se
+falhasse, o lifecycle quebraria no apply e exigiria um segundo apply do dono.
+O serviço só executa as regras que o dono grava em cada bucket.
+
 | Policy | Principal | O que dá |
 |---|---|---|
-| `lab-objectstorage-lifecycle` | `service objectstorage-us-ashburn-1` | somente BUCKET_INSPECT/READ e OBJECT_INSPECT/UPDATE_TIER/DELETE/VERSION_DELETE, condicionados a `lab-tfstate` e `lab-mercurio-backup` |
+| `lab-objectstorage-lifecycle` | `service objectstorage-us-ashburn-1` | somente BUCKET_INSPECT/READ e OBJECT_INSPECT/UPDATE_TIER/DELETE/VERSION_DELETE, na forma **documentada** pela OCI (`where any {request.permission=...}`), sem filtro de bucket |
 | `leo-mercurio-object-storage` | `dynamic-group leo-mercurio` | `read buckets` nos 3 buckets; objetos: `lab-tfstate` INSPECT/READ/CREATE/OVERWRITE/DELETE, `lab-mercurio-backup` e `lab-longhorn-backup` só INSPECT/READ/CREATE |
 | `lab-longhorn-backup` | `group lab-longhorn-backup` | `read buckets` + objetos INSPECT/READ/CREATE/OVERWRITE/DELETE, **só** em `lab-longhorn-backup` |
 
@@ -127,9 +143,14 @@ fora desta migração.
 4. `op` com sessão e acesso ao vault `Lab-IAC`.
 5. `identity/leo` com plan **sem diff**. Este apply só lê o nome do dynamic
    group de lá.
-6. O usuário AWS legado `longhorn-backup-k3s` tem no máximo uma access key
-   ativa. O script precisa conseguir listá-la e revogá-la; qualquer estado com
-   duas chaves aborta antes de criar a CSK OCI.
+6. **IAM da AWS para aposentar a chave legada, provado de verdade:** com a
+   credencial ativa do profile `personal`, o script roda
+   `iam list-access-keys` no `longhorn-backup-k3s` e exige no máximo uma chave
+   ativa. Depois roda `iam delete-access-key` num id de sonda que não existe
+   (`AKIAZZZZZZZZZZZZZZZZ`). A AWS avalia a autorização antes de procurar a
+   chave. `NoSuchEntity` prova a permissão, e `AccessDenied` aborta. Nada é
+   apagado, a chave real não é tocada e nada é escrito na OCI até aqui. A
+   mensagem da AWS (com ARN e conta) não é impressa.
 7. Email do `longhorn-backup`: identity domains exigem email único. O script
    deriva `<seu-usuario>+longhorn-backup@<seu-domínio>` do email do usuário
    dono. Para usar outro, exporte `LONGHORN_BACKUP_USER_EMAIL`. Nada disso
@@ -139,7 +160,7 @@ fora desta migração.
 
 1. Plan com guarda. Qualquer ação diferente de `create` (update, replace,
    destroy) aborta **antes** de aplicar. Saída:
-   `Plan: 13 recursos a criar, 0 alterar, 0 destruir`, mais a lista dos
+   `Plan: 14 recursos a criar, 0 alterar, 0 destruir`, mais a lista dos
    endereços.
 2. Confirmação: digite `aplicar`.
 3. Apply. Há uma espera de 90 s embutida (`terraform_data`) para a policy de
@@ -155,9 +176,9 @@ fora desta migração.
 
 ```
 === Resumo verificado (sem segredos, OCIDs ou namespace) ===
-Terraform: 13 recursos convergentes; 0 alterar; 0 destruir
+Terraform: 14 recursos convergentes; 0 alterar; 0 destruir
 Buckets: 3 privados; versioning/retention/lifecycle conferidos
-Policies: 3 conferidas pelo plan sem diff; lifecycle restrito a 2 buckets
+Policies: 3 conferidas pelo plan sem diff; lifecycle so com request.permission (forma documentada)
 Chaves estaticas ativas: 1 OCI; 0 AWS legado
 1Password: 5/5 campos conferidos; teste S3-compat HEAD/PUT/GET/DELETE passou
 ```
@@ -214,8 +235,8 @@ O rollback dos recursos OCI também é ação do dono:
 - O uid do Leo alcança o `Lab-IAC` pela Service Account do 1Password (R1, já
   aceito), e quem lê Secrets em `longhorn-system` lê a CSK.
 - Com a CSK vazada, o atacante apaga ou sobrescreve o backupstore. O versioning
-  preserva o histórico, mas sem lifecycle de deleção automática; expiração só
-  entra depois de suporte explícito do Longhorn. Falta alarme de queda de
-  objetos/bytes (follow-up).
+  preserva o histórico por **14 dias**. Depois disso, as versões antigas
+  expiram, então o vazamento precisa ser notado dentro dessa janela. Falta
+  alarme de queda de objetos/bytes (follow-up).
 - Enquanto o H1 não vier, o `read all-resources` do Leo ainda lê objetos de
   qualquer bucket. O segundo apply de IAM resolve isso.
