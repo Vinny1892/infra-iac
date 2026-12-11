@@ -53,7 +53,9 @@ rules:
     verbs: ["get"]
   - apiGroups: ["longhorn.io"]
     resources: ["snapshots"]
-    verbs: ["get", "create", "delete"]
+    # list: varredura de snapshots orfaos do proprio fluxo (label de posse).
+    # O delete continua travado pela VAP; list e somente leitura.
+    verbs: ["get", "list", "create", "delete"]
   - apiGroups: ["longhorn.io"]
     resources: ["backups"]
     verbs: ["get", "create"]

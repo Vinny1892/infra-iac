@@ -14,6 +14,9 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
+      # Pior caso: 10 min BackupTarget + 15 min snapshot + 85 min upload.
+      # Precisa ficar abaixo das 3h (10800s) da varredura de snapshots orfaos.
+      activeDeadlineSeconds: 7200
       ttlSecondsAfterFinished: 604800
       template:
         metadata:
@@ -51,16 +54,31 @@ spec:
                   rcon() {
                     /tools/rcon-cli --host minecraft --port 25575 "$@"
                   }
-
-                  # Sempre reabilita saves, inclusive quando o backup falha ou
-                  # quando o Job e encerrado pelo controller.
-                  saves_disabled=false
-                  cleanup() {
-                    if [ "$saves_disabled" = true ]; then
-                      rcon save-on || echo "WARN: nao foi possivel executar save-on"
-                    fi
+                  lh() {
+                    kubectl -n longhorn-system "$@"
                   }
-                  trap cleanup EXIT INT TERM
+
+                  # Sempre reabilita saves e remove o snapshot deste run se o
+                  # backup nao chegou a Completed, inclusive quando o Job e
+                  # encerrado pelo controller (activeDeadlineSeconds -> TERM).
+                  saves_disabled=false
+                  snapshot=""
+                  snapshot_owned=false
+                  cleanup() {
+                    rc=$?
+                    if [ "$saves_disabled" = true ]; then
+                      rcon save-on || echo "WARN: nao foi possivel executar save-on" >&2
+                    fi
+                    if [ "$snapshot_owned" = true ]; then
+                      echo "Removendo snapshot $snapshot criado por este run sem backup concluido." >&2
+                      lh delete "snapshot/$snapshot" --wait=false \
+                        || echo "WARN: snapshot $snapshot nao removido; a varredura de um run futuro remove" >&2
+                    fi
+                    exit "$rc"
+                  }
+                  trap cleanup EXIT
+                  trap 'exit 143' TERM
+                  trap 'exit 130' INT
 
                   # Com o servidor pausado (replicas: 0) nao ha pod para o RCON,
                   # mas tambem nao ha escrita: o volume parado ja e consistente.
@@ -77,7 +95,7 @@ spec:
                   # imediatamente enquanto essa reconciliacao esta em curso.
                   target_available=false
                   for _ in $(seq 1 60); do
-                    target_available="$(kubectl -n longhorn-system get backuptarget default -o jsonpath='{.status.available}')"
+                    target_available="$(lh get backuptarget default -o jsonpath='{.status.available}')"
                     [ "$target_available" = "true" ] && break
                     echo "Aguardando BackupTarget Longhorn (available=$target_available)..." >&2
                     sleep 10
@@ -86,6 +104,28 @@ spec:
                     echo "BackupTarget Longhorn indisponivel apos 10 minutos (available=$target_available)" >&2
                     exit 1
                   fi
+
+                  volume="$(kubectl -n minecraft get pvc minecraft-data -o jsonpath='{.spec.volumeName}')"
+                  test -n "$volume"
+
+                  # Varredura: snapshots deste fluxo, do volume do Minecraft,
+                  # com mais de 10800s (3h) sao sobras de runs que morreram
+                  # antes do cleanup (OOM, no reiniciado, versao antiga do
+                  # script). Nenhum Job vive 3h (activeDeadlineSeconds), entao
+                  # nenhum upload ativo depende deles. A VAP so deixa este SA
+                  # apagar snapshots com a label de posse deste fluxo.
+                  sweep_cutoff="$(date -u -d "@$(( $(date -u +%s) - 10800 ))" +%Y-%m-%dT%H:%M:%SZ)"
+                  stale="$(lh get snapshots.longhorn.io -l app.kubernetes.io/managed-by=minecraft-backup \
+                    -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.creationTimestamp} {.spec.volume}{"\n"}{end}' \
+                    | awk -v cutoff="$sweep_cutoff" -v vol="$volume" \
+                      '$1 ~ /^minecraft-/ && $3 == vol && $2 < cutoff { print $1 }')" \
+                    || { echo "WARN: varredura de snapshots antigos falhou; seguindo com o backup" >&2; stale=""; }
+                  for old in $stale; do
+                    echo "Removendo snapshot orfao $old (run anterior sem cleanup)."
+                    lh delete "snapshot/$old" --wait=false \
+                      || echo "WARN: snapshot orfao $old nao removido" >&2
+                  done
+
                   if [ "$server_running" = true ]; then
                     rcon save-off
                     saves_disabled=true
@@ -94,8 +134,6 @@ spec:
                     echo "Minecraft pausado (replicas=0); backup sem RCON."
                   fi
 
-                  volume="$(kubectl -n minecraft get pvc minecraft-data -o jsonpath='{.spec.volumeName}')"
-                  test -n "$volume"
                   # metadata.name de um CR Kubernetes exige RFC 1123 lowercase.
                   # Prefixo e label sao exigidos pela ValidatingAdmissionPolicy
                   # minecraft-backup-longhorn-ownership.
@@ -111,20 +149,33 @@ spec:
                     'spec:' \
                     "  volume: $volume" \
                     '  createSnapshot: true' \
-                    | kubectl -n longhorn-system create -f -
+                    | lh create -f -
+                  snapshot_owned=true
 
-                  # Volume desanexado precisa ser anexado antes do snapshot.
+                  # Volume desanexado (servidor pausado): enquanto o Longhorn
+                  # anexa, status.error traz "volume engine ... is not running.
+                  # Waiting for the volume to be attached"; depois o snapshot
+                  # conclui. Esse erro e transitorio, entao so falha no timeout
+                  # (15 min), reportando o ultimo erro visto.
                   snapshot_ready=false
-                  for _ in $(seq 1 120); do
-                    snapshot_error="$(kubectl -n longhorn-system get "snapshot/$snapshot" -o jsonpath='{.status.error}')"
-                    [ -z "$snapshot_error" ] || { echo "Snapshot $snapshot falhou: $snapshot_error" >&2; exit 1; }
-                    if [ "$(kubectl -n longhorn-system get "snapshot/$snapshot" -o jsonpath='{.status.readyToUse}')" = "true" ]; then
+                  last_error=""
+                  for _ in $(seq 1 180); do
+                    status="$(lh get "snapshot/$snapshot" -o jsonpath='{.status.readyToUse}|{.status.error}')"
+                    if [ "${status%%|*}" = "true" ]; then
                       snapshot_ready=true
                       break
                     fi
+                    error="${status#*|}"
+                    if [ -n "$error" ] && [ "$error" != "$last_error" ]; then
+                      echo "Snapshot $snapshot ainda nao pronto (Longhorn: $error)" >&2
+                    fi
+                    last_error="$error"
                     sleep 5
                   done
-                  test "$snapshot_ready" = true
+                  if [ "$snapshot_ready" != true ]; then
+                    echo "Snapshot $snapshot nao ficou pronto em 15 minutos. Ultimo erro: ${last_error:-nenhum}" >&2
+                    exit 1
+                  fi
 
                   # O snapshot e ponto no tempo; o upload nao precisa de saves
                   # desligados. Religar aqui encurta a janela sem autosave.
@@ -146,17 +197,18 @@ spec:
                     'spec:' \
                     '  backupMode: incremental' \
                     "  snapshotName: $snapshot" \
-                    | kubectl -n longhorn-system create -f -
+                    | lh create -f -
 
                   for _ in $(seq 1 510); do
-                    state="$(kubectl -n longhorn-system get "backup/$backup" -o jsonpath='{.status.state}')"
+                    state="$(lh get "backup/$backup" -o jsonpath='{.status.state}')"
                     case "$state" in
                       Completed)
                         echo "Backup Longhorn $backup concluido."
                         # O dado ja esta no BackupTarget; sem isto sobra um
                         # snapshot por dia ate o snapshot-max-count. A VAP so
                         # deixa este SA apagar snapshots criados por ele.
-                        kubectl -n longhorn-system delete "snapshot/$snapshot" --wait=false \
+                        snapshot_owned=false
+                        lh delete "snapshot/$snapshot" --wait=false \
                           || echo "WARN: snapshot $snapshot nao removido; backup $backup ja concluido" >&2
                         exit 0
                         ;;
