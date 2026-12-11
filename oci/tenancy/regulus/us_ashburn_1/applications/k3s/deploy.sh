@@ -60,9 +60,11 @@ prepare_ssh_key() {
 # Endereco pelo qual o script fala com a VM: SEMPRE o IP privado.
 #
 # A security list nao abre mais SSH (62222) nem a API do k3s (6443) para a
-# internet — so para a VCN. Este script, portanto, roda de dentro da VCN: no
-# mercurio, ou no host do operador com tunel do OCI Bastion (ver "Caminho de
-# administracao" no CLAUDE.md). Pelo IP publico, SSH e kubectl dariam timeout.
+# internet — so para a VCN. Este script, portanto, roda de dentro da VCN, no
+# mercurio. De fora, o operador abre uma sessao de port forwarding do OCI
+# Bastion ate a 62222 do mercurio e roda o script de la: ele fala com duas VMs
+# e duas portas, o que um tunel simples para um unico IP:porta nao cobre. Pelo
+# IP publico, SSH e kubectl dariam timeout.
 # O IP publico continua existindo para o trafego de aplicacao (80/443,
 # Minecraft, TeamSpeak) e e lido direto do output onde e preciso (helms, dns).
 get_vm_ip() {
@@ -1025,8 +1027,9 @@ usage() {
   echo "  --use-mercurio-key  usa a chave dedicada do Mercurio; sem a flag,"
   echo "                       usa a chave pessoal do operador (padrao)."
   echo ""
-  echo "Fala com as VMs pelo IP privado: rode de dentro da VCN (mercurio) ou"
-  echo "com tunel do OCI Bastion. SSH e 6443 nao sao abertos para a internet."
+  echo "Fala com as VMs pelo IP privado: rode de dentro da VCN (no mercurio; de"
+  echo "fora, via sessao do OCI Bastion ate o mercurio). SSH e 6443 nao sao"
+  echo "abertos para a internet."
 }
 
 MODE="deploy"
