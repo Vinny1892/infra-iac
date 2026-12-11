@@ -442,6 +442,141 @@ func TestOCIPrecheckAWSRetirementFailsWithTwoActiveKeys(t *testing.T) {
 	require.Error(t, err, "duas chaves ativas precisam abortar antes do apply: %s", out)
 }
 
+// Executa apply_unit com `tg` falso: o plan acusa mudanca (rc=2) ate o apply
+// rodar; o `show -json` segue o modo pedido. Devolve saida, erro e se o apply
+// foi chamado. plan_with_guard roda em `|| rc=$?` (errexit desligado), entao
+// qualquer falha da guarda precisa matar o script explicitamente.
+func runPlanGuard(t *testing.T, showMode string) (string, error, bool) {
+	t.Helper()
+	applied := filepath.Join(t.TempDir(), "applied")
+	cmd := exec.Command("bash", "-c", `
+set -euo pipefail
+export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
+source "$1"
+APPLIED="$2" SHOW_MODE="$3"
+PLAN_ONLY=0 ASSUME_YES=1 MAX_APPLY_ATTEMPTS=1
+sleep() { :; }
+creates='{"resource_changes":[{"address":"oci_objectstorage_bucket.a","change":{"actions":["create"]}}]}'
+replace='{"resource_changes":[{"address":"oci_objectstorage_bucket.tfstate","change":{"actions":["delete","create"]}}]}'
+tg() {
+  case "$2" in
+    plan) [[ -e "$APPLIED" ]] && return 0; return 2 ;;
+    show)
+      case "$SHOW_MODE" in
+        creates) printf '%s\n' "$creates" ;;
+        fail) return 1 ;;
+        garbage-replace) printf 'INFO terragrunt: lendo config\n%s\n' "$replace" ;;
+        garbage-creates) printf 'INFO terragrunt: lendo config\n%s\n' "$creates" ;;
+        no-changes-key) printf '%s\n' '{"format_version":"1.2"}' ;;
+      esac ;;
+    apply) touch "$APPLIED" ;;
+    *) return 99 ;;
+  esac
+}
+apply_unit
+`, "bash", filepath.Join(repoRoot(t), ownerApplyScript), applied, showMode)
+	out, err := cmd.CombinedOutput()
+	_, statErr := os.Stat(applied)
+	return string(out), err, statErr == nil
+}
+
+func TestOCIPlanGuardAppliesOnlyCreates(t *testing.T) {
+	t.Parallel()
+	out, err, applied := runPlanGuard(t, "creates")
+	require.NoError(t, err, "plan so com creates deve aplicar: %s", out)
+	assert.True(t, applied, "controle positivo: o stub de apply precisa ser alcancavel")
+}
+
+func TestOCIPlanGuardFailsClosed(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"fail", "garbage-replace", "garbage-creates", "no-changes-key"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			out, err, applied := runPlanGuard(t, mode)
+			require.Error(t, err, "guarda indisponivel (%s) precisa abortar: %s", mode, out)
+			assert.False(t, applied, "apply nao pode rodar sem guarda (%s): %s", mode, out)
+			assert.Contains(t, out, "nada foi aplicado")
+		})
+	}
+}
+
+// aws falso para o ciclo de revogacao: a 1a listagem devolve a chave legada,
+// o delete funciona e as listagens seguintes seguem LIST_AFTER/LIST_AFTER_RC.
+const awsRetireStub = `
+aws() {
+  echo "$*" >>"$CALLS"
+  case "$*" in
+    *"iam list-access-keys"*)
+      if [[ ! -e "$CALLS.listed" ]]; then
+        touch "$CALLS.listed"; printf '%s' "${LIST_FIRST:-LEGACYKEYID0000001}"; return 0
+      fi
+      printf '%s' "$LIST_AFTER"; return "$LIST_AFTER_RC" ;;
+    *"iam delete-access-key"*) return 0 ;;
+    *) return 99 ;;
+  esac
+}
+op() { echo "OP $*" >>"$CALLS"; return 1; }
+`
+
+func TestOCIRetireLegacyAWSFailsClosedWhenRecheckFails(t *testing.T) {
+	t.Parallel()
+	calls := filepath.Join(t.TempDir(), "calls")
+	cmd := exec.Command("bash", "-c", `
+set -euo pipefail
+export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
+source "$1"
+CALLS="$2" LIST_AFTER="An error occurred (AccessDenied) when calling the ListAccessKeys operation" LIST_AFTER_RC=254
+`+awsRetireStub+`
+tg() { echo user-ocid; }
+oci_cli() { printf '%s' '{"data":[{"id":"k1","lifecycle-state":"ACTIVE"}]}'; }
+retire_legacy_aws_key
+`, "bash", filepath.Join(repoRoot(t), ownerApplyScript), calls)
+	out, err := cmd.CombinedOutput()
+	log, _ := os.ReadFile(calls)
+	require.Error(t, err, "re-listagem AWS falhando nao pode passar como 'sem chave ativa': %s", out)
+	assert.Contains(t, string(log), "iam delete-access-key", "controle: o delete precisa ter rodado")
+	assert.NotContains(t, string(log), "OP ", "item 1Password nao pode ser arquivado sem confirmar a revogacao")
+}
+
+func TestOCIVerifyDeploymentFailsClosedWhenAWSListFails(t *testing.T) {
+	t.Parallel()
+	marker := filepath.Join(t.TempDir(), "s3-verified")
+	cmd := exec.Command("bash", "-c", `
+set -euo pipefail
+export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
+source "$1"
+MARKER="$2"
+aws() {
+  case "$*" in
+    *"iam list-access-keys"*) printf '%s' "An error occurred (AccessDenied) when calling the ListAccessKeys operation"; return 254 ;;
+    *) return 99 ;;
+  esac
+}
+tg() { echo x; }
+plan_with_guard() { return 0; }
+verify_bucket() { :; }
+verify_lifecycle_names() { :; }
+active_oci_csk_count() { echo 1; }
+oci_cli() {
+  case "$*" in
+    *"retention-rule list"*lab-mercurio-backup*) printf '%s' '{"data":{"items":[{"display-name":"append-only-7d","duration":{"time-amount":7,"time-unit":"DAYS"}}]}}' ;;
+    *"retention-rule list"*) printf '%s' '{"data":{"items":[]}}' ;;
+    *"object-lifecycle-policy get"*) printf '%s' '{"data":{"items":[]}}' ;;
+    *"iam user get"*) printf '%s' '{"data":{"name":"longhorn-backup","capabilities":{"can-use-api-keys":false,"can-use-auth-tokens":false,"can-use-console-password":false,"can-use-customer-secret-keys":true,"can-use-smtp-credentials":false}}}' ;;
+    *) return 1 ;;
+  esac
+}
+verify_item_and_s3() { touch "$MARKER"; }
+verify_deployment
+`, "bash", filepath.Join(repoRoot(t), ownerApplyScript), marker)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "falha ao listar chaves AWS nao pode virar '0 AWS legado': %s", out)
+	assert.NotContains(t, string(out), "0 AWS legado")
+	assert.Contains(t, string(out), "nao foi possivel verificar a chave AWS legada")
+	_, statErr := os.Stat(marker)
+	assert.True(t, os.IsNotExist(statErr), "verificacao seguiu adiante apos falha da AWS: %s", out)
+}
+
 func TestOCILonghornCopyIsValidatedSinglePart(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)

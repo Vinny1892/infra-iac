@@ -167,11 +167,18 @@ plan_with_guard() {
   fi
   [[ "$rc" -eq 0 ]] && return 0
 
-  tg "$UNIT_DIR" show -json "$WORK_DIR/tfplan" 2>/dev/null >"$WORK_DIR/plan.json"
+  # Fail-closed: esta funcao roda em `plan_with_guard || rc=$?`, onde o
+  # errexit fica desligado. Toda etapa da guarda precisa de `|| die` explicito;
+  # show/jq falhando ou JSON invalido nao podem virar "so creates".
+  tg "$UNIT_DIR" show -json "$WORK_DIR/tfplan" 2>/dev/null >"$WORK_DIR/plan.json" \
+    || die "show -json do plan falhou; guarda indisponivel, nada foi aplicado"
+  jq -e '.resource_changes | type == "array"' "$WORK_DIR/plan.json" >/dev/null 2>&1 \
+    || die "show -json nao devolveu JSON de plan valido; guarda indisponivel, nada foi aplicado"
   local bad
   bad="$(jq -r '[.resource_changes[]
           | select(.change.actions != ["create"] and .change.actions != ["no-op"] and .change.actions != ["read"])
-          | "\(.address): \(.change.actions | join("+"))"] | .[]' "$WORK_DIR/plan.json")"
+          | "\(.address): \(.change.actions | join("+"))"] | .[]' "$WORK_DIR/plan.json")" \
+    || die "guarda do plan falhou ao ler acoes; nada foi aplicado"
   if [[ -n "$bad" ]]; then
     printf '%s\n' "$bad" >&2
     die "plan tem acao diferente de create (destroy/replace/update) — nada foi aplicado"
@@ -254,7 +261,7 @@ active_aws_key_ids() {
 precheck_legacy_aws_key_retirement() {
   local aws_ids aws_count out
   log "Conferindo IAM da AWS para aposentar a chave legada ($LEGACY_AWS_USER)"
-  aws_ids="$(active_aws_key_ids)"
+  aws_ids="$(active_aws_key_ids)" || die "nao foi possivel listar as access keys do usuario AWS legado"
   aws_count=0
   [[ -z "$aws_ids" ]] || aws_count="$(wc -w <<<"$aws_ids" | tr -d ' ')"
   (( aws_count <= 1 )) || die "usuario AWS legado tem mais de uma access key ativa; resolva antes do apply"
@@ -277,7 +284,7 @@ precheck_legacy_aws_key_retirement() {
 retire_legacy_aws_key() {
   local user_id aws_ids aws_count oci_count key_id
   user_id="$(tg "$UNIT_DIR" output -raw longhorn_backup_user_id 2>/dev/null)"
-  aws_ids="$(active_aws_key_ids)"
+  aws_ids="$(active_aws_key_ids)" || die "nao foi possivel listar as access keys do usuario AWS legado"
   aws_count=0
   [[ -z "$aws_ids" ]] || aws_count="$(wc -w <<<"$aws_ids" | tr -d ' ')"
   oci_count="$(active_oci_csk_count "$user_id")"
@@ -292,7 +299,9 @@ retire_legacy_aws_key() {
       --user-name "$LEGACY_AWS_USER" --access-key-id "$key_id" >/dev/null
   fi
 
-  [[ -z "$(active_aws_key_ids)" ]] || die "a chave AWS legada continua ativa"
+  # $(...) dentro de [[ ]] engole o die do subshell; capture e cheque o status.
+  aws_ids="$(active_aws_key_ids)" || die "nao foi possivel confirmar a revogacao da chave AWS legada"
+  [[ -z "$aws_ids" ]] || die "a chave AWS legada continua ativa"
   if op item get "$LEGACY_AWS_ITEM" --vault "$VAULT" >/dev/null 2>&1; then
     op item delete "$LEGACY_AWS_ITEM" --vault "$VAULT" --archive >/dev/null
   fi
@@ -442,7 +451,7 @@ verify_item_and_s3() {
 }
 
 verify_deployment() {
-  local ns user_id endpoint rc=0 retention capabilities
+  local ns user_id endpoint rc=0 retention capabilities aws_ids
   ns="$(tg "$UNIT_DIR" output -raw namespace 2>/dev/null)"
   user_id="$(tg "$UNIT_DIR" output -raw longhorn_backup_user_id 2>/dev/null)"
   endpoint="$(tg "$UNIT_DIR" output -raw s3_compat_endpoint 2>/dev/null)"
@@ -472,7 +481,8 @@ verify_deployment() {
     || die "lifecycle do Longhorn apagaria versao atual"
 
   [[ "$(active_oci_csk_count "$user_id")" -eq 1 ]] || die "esperada exatamente uma CSK OCI ativa"
-  [[ -z "$(active_aws_key_ids)" ]] || die "chave AWS legada ainda esta ativa"
+  aws_ids="$(active_aws_key_ids)" || die "nao foi possivel verificar a chave AWS legada"
+  [[ -z "$aws_ids" ]] || die "chave AWS legada ainda esta ativa"
   capabilities="$(oci_cli iam user get --user-id "$user_id" 2>/dev/null)" || die "usuario longhorn-backup ausente"
   jq -e '.data.name == "longhorn-backup" and .data.capabilities."can-use-api-keys" == false and .data.capabilities."can-use-auth-tokens" == false and .data.capabilities."can-use-console-password" == false and .data.capabilities."can-use-customer-secret-keys" == true and .data.capabilities."can-use-smtp-credentials" == false' \
     <<<"$capabilities" >/dev/null || die "capabilities do usuario longhorn-backup divergem"
