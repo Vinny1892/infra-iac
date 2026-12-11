@@ -10,8 +10,9 @@ SSH_USER="ubuntu"
 KUBECONFIG_PATH="${K3S_OCI_KUBECONFIG:-$HOME/.kube/k3s-oci.yaml}"
 KUBECTL="kubectl --kubeconfig $KUBECONFIG_PATH"
 
-# Get VM IP dynamically from Terraform state
-VM_IP=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && terragrunt output -raw instance_public_ip 2>/dev/null) || true
+# Get VM IP dynamically from Terraform state. IP privado: SSH e 6443 so sao
+# alcancaveis pela VCN (ver get_vm_ip no deploy.sh).
+VM_IP=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && terragrunt output -raw instance_private_ip 2>/dev/null) || true
 
 backup_minecraft_world() {
   # O destroy abaixo remove todos os PVCs. Para o mundo do Minecraft isso so e

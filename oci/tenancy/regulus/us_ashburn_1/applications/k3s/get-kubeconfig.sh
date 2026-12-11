@@ -1,20 +1,61 @@
 #!/usr/bin/env bash
+# Busca o kubeconfig do k3s pelo caminho privado e o grava apontando para a API.
+#
+# SSH (62222) e a API (6443) so sao alcancaveis pela VCN. Rode de dentro dela
+# (mercurio) ou com tunel do OCI Bastion — ver "Caminho de administracao" no
+# CLAUDE.md.
+#
+# Variaveis:
+#   K3S_USE_MERCURIO_KEY=true  usa op://Lab-IAC/Mercurio SSH (agentes no mercurio);
+#                              sem ela, a chave do operador op://Personal/Pessoal.
+#   REGULUS_SSH_HOST/PORT      destino do SSH (padrao: IP privado da vm-regulus, 62222).
+#                              Com tunel do Bastion: 127.0.0.1 e a porta local.
+#   K3S_API_SERVER             URL gravada no kubeconfig (padrao: https://<IP privado>:6443).
+#                              Com tunel do Bastion: https://127.0.0.1:<porta local>
+#                              (127.0.0.1 e o IP privado ja estao no certificado da API).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OCI_UNIT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
 SSH_USER="ubuntu"
 KUBECONFIG_PATH="${K3S_OCI_KUBECONFIG:-$HOME/.kube/k3s-oci.yaml}"
+SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15"
 
-VM_IP=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && terragrunt output -raw instance_public_ip 2>/dev/null)
+# Nunca ~/.ssh/id_ed25519 como fallback (CLAUDE.md): a chave vem do 1Password.
+if [ "${K3S_USE_MERCURIO_KEY:-false}" = "true" ]; then
+  SSH_KEY_REF="op://Lab-IAC/Mercurio SSH/private key"
+else
+  SSH_KEY_REF="op://Personal/Pessoal/private key?ssh-format=openssh"
+fi
 
-echo "VM IP: $VM_IP"
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+SSH_KEY="$TMP_DIR/key"
+op read --out-file "$SSH_KEY" --file-mode 0600 --force "$SSH_KEY_REF" >/dev/null
+
+PRIVATE_IP=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && terragrunt output -raw instance_private_ip 2>/dev/null)
+if ! [[ "$PRIVATE_IP" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+  echo "ERROR: nao consegui ler o IP privado da vm-regulus (output instance_private_ip)." >&2
+  exit 1
+fi
+
+# A porta padrao e a 62222: a 22 da vm-regulus e o Cowrie, que aceitaria a
+# conexao e devolveria um k3s.yaml que nao existe.
+SSH_HOST="${REGULUS_SSH_HOST:-$PRIVATE_IP}"
+SSH_PORT="${REGULUS_SSH_PORT:-62222}"
+API_SERVER="${K3S_API_SERVER:-https://$PRIVATE_IP:6443}"
+
+echo "SSH: $SSH_HOST:$SSH_PORT  API: $API_SERVER"
 mkdir -p "$(dirname "$KUBECONFIG_PATH")"
-scp -i "$SSH_KEY" -o StrictHostKeyChecking=no \
-  "$SSH_USER@$VM_IP:/etc/rancher/k3s/k3s.yaml" /tmp/k3s-oci-raw.yaml
-sed "s/127.0.0.1/$VM_IP/g" /tmp/k3s-oci-raw.yaml > "$KUBECONFIG_PATH"
-chmod 600 "$KUBECONFIG_PATH"
+ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$SSH_HOST" \
+  "cat /etc/rancher/k3s/k3s.yaml" > "$TMP_DIR/k3s.yaml"
+if ! grep -q 'https://127.0.0.1:6443' "$TMP_DIR/k3s.yaml"; then
+  echo "ERROR: o k3s.yaml lido nao tem o server esperado; nada foi gravado." >&2
+  exit 1
+fi
+sed "s#https://127.0.0.1:6443#$API_SERVER#g" "$TMP_DIR/k3s.yaml" > "$TMP_DIR/out.yaml"
+# So substitui o kubeconfig em uso depois de provar que o novo funciona.
+kubectl --kubeconfig "$TMP_DIR/out.yaml" get nodes
+install -m 600 "$TMP_DIR/out.yaml" "$KUBECONFIG_PATH"
 echo "Kubeconfig salvo em $KUBECONFIG_PATH"
-kubectl --kubeconfig "$KUBECONFIG_PATH" get nodes

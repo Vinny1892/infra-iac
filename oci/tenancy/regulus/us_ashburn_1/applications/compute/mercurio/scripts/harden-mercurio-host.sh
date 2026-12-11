@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Endurecimento pos-boot do mercurio. Roda COMO ROOT no proprio mercurio:
 #
-#   ssh -p 62222 ubuntu@150.136.205.234 'sudo bash -s' < harden-mercurio-host.sh
+#   ssh -p <porta local> ubuntu@127.0.0.1 'sudo bash -s' < harden-mercurio-host.sh
+#
+# A 62222 nao e aberta para a internet: de fora, abra antes uma sessao de port
+# forwarding do OCI Bastion ate o IP privado do mercurio, porta 62222.
 #
 # Existe porque o agente que vive no mercurio NAO tem root nele (o container
 # roda com no-new-privileges), e o user_data da instancia nao pode mudar:
