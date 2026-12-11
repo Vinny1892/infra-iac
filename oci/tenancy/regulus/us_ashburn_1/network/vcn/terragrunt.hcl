@@ -26,7 +26,7 @@ inputs = {
   # restringir por CIDR, entao a internet inteira fica de fora: o operador entra
   # por sessao do OCI Bastion (unit network/bastion), cujo endpoint privado vive
   # na VCN, e os agentes administram a partir do mercurio, que ja esta na VCN.
-  # Ver "Caminho de administracao" no CLAUDE.md antes de reabrir isto — e o
+  # Ver scripts/oci-owner-apply.sh (acesso via Bastion) antes de reabrir isto — e o
   # rollback, se um dia o Bastion faltar, esta descrito la.
   #
   # A regra da VCN abaixo ja cobre esta porta; ela fica explicita aqui porque o
