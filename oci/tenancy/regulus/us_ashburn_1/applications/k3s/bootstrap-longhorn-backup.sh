@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
-# Cria uma identidade AWS exclusiva para o Longhorn e materializa os dois
-# Secrets Kubernetes a partir do 1Password. Nenhum segredo e escrito no Git.
+# Materializa a credencial OCI S3-compat do Longhorn no Kubernetes. A chave e
+# criada exclusivamente pelo apply unico do dono; este bootstrap nunca cria IAM.
 set -euo pipefail
 
 KUBECONFIG_PATH="${K3S_OCI_KUBECONFIG:-$HOME/.kube/k3s-oci.yaml}"
 KUBECTL=(kubectl --kubeconfig "$KUBECONFIG_PATH")
-AWS_PROFILE="${AWS_PROFILE:-personal}"
 VAULT="Lab-IAC"
-S3_ITEM="Longhorn AWS S3 Backup"
+S3_ITEM="Longhorn OCI Object Storage"
 RCON_ITEM="Minecraft RCON"
-IAM_USER="longhorn-backup-k3s"
-BUCKET="backup-longhorn-k3s"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -18,53 +15,10 @@ require() {
   command -v "$1" >/dev/null || { echo "ERROR: $1 nao encontrado" >&2; exit 1; }
 }
 
-for command in aws kubectl op jq openssl; do require "$command"; done
+for command in kubectl op jq openssl; do require "$command"; done
 
-if ! aws s3api head-bucket --bucket "$BUCKET" --profile "$AWS_PROFILE"; then
-  echo "ERROR: bucket s3://$BUCKET indisponivel para o profile $AWS_PROFILE" >&2
-  exit 1
-fi
-
-if op item get "$S3_ITEM" --vault "$VAULT" --format json >"$TMP_DIR/s3-item.json" 2>/dev/null; then
-  echo "==> Credencial S3 existente no 1Password; reutilizando sem alterar IAM."
-else
-  echo "==> Credencial S3 ausente; criando identidade IAM dedicada."
-  if ! aws iam get-user --user-name "$IAM_USER" --profile "$AWS_PROFILE" >/dev/null 2>&1; then
-    aws iam create-user --user-name "$IAM_USER" --profile "$AWS_PROFILE" >/dev/null
-  fi
-
-  cat >"$TMP_DIR/s3-policy.json" <<'EOF'
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "ListBackupBucket",
-      "Effect": "Allow",
-      "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"],
-      "Resource": "arn:aws:s3:::backup-longhorn-k3s"
-    },
-    {
-      "Sid": "ManageLonghornBackupObjects",
-      "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
-      "Resource": "arn:aws:s3:::backup-longhorn-k3s/*"
-    }
-  ]
-}
-EOF
-  aws iam put-user-policy --user-name "$IAM_USER" --policy-name longhorn-backup-k3s \
-    --policy-document "file://$TMP_DIR/s3-policy.json" --profile "$AWS_PROFILE"
-
-  aws iam create-access-key --user-name "$IAM_USER" --profile "$AWS_PROFILE" >"$TMP_DIR/access-key.json"
-  access_key="$(jq -r '.AccessKey.AccessKeyId' "$TMP_DIR/access-key.json")"
-  secret_key="$(jq -r '.AccessKey.SecretAccessKey' "$TMP_DIR/access-key.json")"
-  op item template get Login | jq \
-    --arg title "$S3_ITEM" \
-    --arg username "$access_key" \
-    --arg password "$secret_key" \
-    '.title = $title | .fields |= map(if .id == "username" then .value = $username elif .id == "password" then .value = $password else . end)' \
-    | op item create --vault "$VAULT" - >/dev/null
-fi
+op item get "$S3_ITEM" --vault "$VAULT" --format json >/dev/null 2>&1 \
+  || { echo "ERROR: item $VAULT/$S3_ITEM ausente; execute primeiro o apply unico do dono" >&2; exit 1; }
 
 if ! op item get "$RCON_ITEM" --vault "$VAULT" --format json >"$TMP_DIR/rcon-item.json" 2>/dev/null; then
   rcon_password="$(openssl rand -base64 32)"
@@ -83,6 +37,9 @@ fi
 # ExternalSecret.
 printf %s "$(op read "op://$VAULT/$S3_ITEM/username")" >"$TMP_DIR/AWS_ACCESS_KEY_ID"
 printf %s "$(op read "op://$VAULT/$S3_ITEM/password")" >"$TMP_DIR/AWS_SECRET_ACCESS_KEY"
+printf %s "$(op read "op://$VAULT/$S3_ITEM/AWS_ENDPOINTS")" >"$TMP_DIR/AWS_ENDPOINTS"
+printf %s "$(op read "op://$VAULT/$S3_ITEM/VIRTUAL_HOSTED_STYLE")" >"$TMP_DIR/VIRTUAL_HOSTED_STYLE"
+printf %s "$(op read "op://$VAULT/$S3_ITEM/AWS_REGION")" >"$TMP_DIR/AWS_REGION"
 chmod 600 "$TMP_DIR"/*
 
 "${KUBECTL[@]}" get namespace minecraft >/dev/null 2>&1 || "${KUBECTL[@]}" create namespace minecraft
@@ -90,13 +47,16 @@ chmod 600 "$TMP_DIR"/*
 "${KUBECTL[@]}" -n longhorn-system create secret generic longhorn-aws-backup \
   --from-file=AWS_ACCESS_KEY_ID="$TMP_DIR/AWS_ACCESS_KEY_ID" \
   --from-file=AWS_SECRET_ACCESS_KEY="$TMP_DIR/AWS_SECRET_ACCESS_KEY" \
+  --from-file=AWS_ENDPOINTS="$TMP_DIR/AWS_ENDPOINTS" \
+  --from-file=VIRTUAL_HOSTED_STYLE="$TMP_DIR/VIRTUAL_HOSTED_STYLE" \
+  --from-file=AWS_REGION="$TMP_DIR/AWS_REGION" \
   --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f -
 
 # O Secret minecraft-rcon NAO e criado aqui: veio para o ESO
 # (argocd/manifests/minecraft/external-secret.yaml). Quem o consome — deployment
 # e CronJob de backup — vem do ArgoCD, depois do ESO existir.
 #
-# A credencial S3 acima continua neste script porque restore_minecraft_data
-# precisa dela antes de o deploy_root_app instalar o ESO.
+# A credencial S3-compat continua neste script porque restore_minecraft_data
+# precisa dela antes de o deploy_root_app instalar o ESO. A origem agora e OCI.
 
-echo "Bootstrap concluido: credencial AWS minima guardada no 1Password e Secrets aplicados."
+echo "Bootstrap concluido: credencial OCI S3-compat materializada no Kubernetes."

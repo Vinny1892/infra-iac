@@ -8,7 +8,7 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: default
+  project: oci-storage
   sources:
     - repoURL: https://charts.longhorn.io
       chart: longhorn

@@ -221,6 +221,8 @@ git. Nada de script. O `remoteRef.key` usa `<item>/[section/]<campo>`.
   Token: K3s/credencial` responde `invalid secret reference`. Use
   `op item get "<titulo>" --vault <v> --fields <campo> --reveal`.
 
+- **O ClusterSecretStore só atende os namespaces listados.** `spec.conditions[].namespaces` limita quem pode usar o store, porque o token lê o Lab-IAC inteiro. Um namespace novo com ExternalSecret precisa entrar nessa lista no mesmo PR; senão o ExternalSecret fica em `SecretSyncedError` ("denied by spec.condition"). O teste unitário `TestOCIClusterSecretStoreLimitedToConsumerNamespaces` exige que as duas listas sejam iguais. Cofres/tokens separados por namespace foram recusados (2026-12-09).
+
 **O que NÃO migra para o ESO:** a credencial S3 do Longhorn
 (`Lab-IAC/Longhorn AWS S3 Backup`) continua no `bootstrap-longhorn-backup.sh`,
 porque `restore_minecraft_data` precisa dela **antes** de `deploy_root_app`
@@ -587,7 +589,7 @@ O ArgoCD é **self-managed** via App of Apps (`selfHeal: true`, `ServerSideApply
 - Connector GitHub configurado em `argocd/values/argocd.yaml` com `$dex.github.clientID` / `$dex.github.clientSecret` (referências ao `argocd-secret`)
 - Os valores reais são injetados pelo Terraform seed via `configs.secret.extra` (lidos do 1Password)
 - Filtro por org `nonpeer` — apenas membros da org GitHub `nonpeer` podem fazer login
-- RBAC: `Vinny1892` = `role:admin`, default = `role:readonly`
+- RBAC: `Vinny1892` = `role:admin`, `policy.default` vazio (deny). Os outros membros da org fazem login mas não veem nada.
 
 **Troubleshooting — erros encontrados e como diagnosticar:**
 

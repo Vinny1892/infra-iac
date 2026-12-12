@@ -1,0 +1,50 @@
+# Trava de admissao para o SA do backup do Minecraft.
+#
+# RBAC nao restringe `delete` por label nem por nome gerado em runtime, e o Job
+# precisa apagar o snapshot que ele mesmo criou depois que o backup chega ao
+# S3 (senao acumula um por dia ate o snapshot-max-count do Longhorn). Esta
+# policy fecha a lacuna: o SA so cria Snapshot/Backup marcados como seus e so
+# apaga snapshots que carregam essa marca. Snapshots de outros volumes, ou do
+# proprio Minecraft criados por outra via, ficam fora do alcance do token.
+#
+# O matchCondition limita a policy a requisicoes deste SA; controllers do
+# Longhorn e operadores nao sao afetados, entao failurePolicy Fail so bloqueia
+# o proprio Job se a expressao falhar.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: minecraft-backup-longhorn-ownership
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: longhorn-system
+    resourceRules:
+      - apiGroups: ["longhorn.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["snapshots", "backups"]
+  matchConditions:
+    - name: only-minecraft-backup-service-account
+      expression: request.userInfo.username == 'system:serviceaccount:minecraft:minecraft-backup'
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: >-
+        has(variables.target.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in variables.target.metadata.labels &&
+        variables.target.metadata.labels['app.kubernetes.io/managed-by'] == 'minecraft-backup' &&
+        variables.target.metadata.name.startsWith('minecraft-')
+      message: >-
+        minecraft-backup so cria e apaga Snapshot/Backup Longhorn com prefixo
+        minecraft- e label app.kubernetes.io/managed-by=minecraft-backup
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: minecraft-backup-longhorn-ownership
+spec:
+  policyName: minecraft-backup-longhorn-ownership
+  validationActions: ["Deny"]

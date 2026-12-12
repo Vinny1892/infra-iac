@@ -10,7 +10,8 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: default
+  # Projeto dedicado: so ele pode criar a VAP honeypot-pod-hardening.
+  project: oci-honeypot
   source:
     repoURL: https://github.com/Vinny1892/infra-iac.git
     targetRevision: master

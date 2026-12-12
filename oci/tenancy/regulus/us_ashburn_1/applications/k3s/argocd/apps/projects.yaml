@@ -1,0 +1,306 @@
+# AppProjects do cluster OCI. Cada Application declara um destes projects; o
+# `default` fica deny-all (definido em ../root-app.yaml, junto com o project do
+# root app, para que a troca de project do root aconteca ANTES de o default
+# perder permissoes — ver o comentario la).
+#
+# Allowlist derivada do que cada app realmente aplica: `helm template` das
+# versoes pinadas + `status.resources` das Applications vivas. Kind
+# cluster-scoped novo num chart => o sync falha com "not permitted in project";
+# acrescente aqui, conscientemente. Para manifests locais (Applications de
+# `path`), o teste unitario TestOCIArgoCDLocalManifestsFitTheirProject pega o
+# erro no CI; para charts Helm, so o sync.
+#
+# RISCO RESIDUAL (herdado pelo M5b): este arquivo e sincronizado pelo root
+# (k3s-oci-apps, project oci-bootstrap, que pode criar AppProject em argocd).
+# Um push em master que edite este arquivo (ex.: '*') amplia qualquer project.
+# As allowlists contem erro acidental e Applications isoladas, nao um autor
+# malicioso com escrita em master; esse vetor so fecha com branch protection +
+# revisao obrigatoria (M5b) ou movendo os AppProjects para o caminho
+# `kubectl apply` do root-app.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-argocd
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Argo CD controller and its OCI-facing configuration.
+  sourceRepos:
+    - https://argoproj.github.io/argo-helm
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+  # Mesmo destino do oci-bootstrap, mas sem criar Application/AppProject: senao
+  # um commit em values/argocd.yaml ou manifests/argocd poderia declarar um
+  # AppProject com '*' e escapar de todas as allowlists.
+  namespaceResourceBlacklist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: AppProject
+    - group: argoproj.io
+      kind: ApplicationSet
+  clusterResourceWhitelist:
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-cert-manager
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: cert-manager controller, CRDs and cluster issuer.
+  sourceRepos:
+    - https://charts.jetstack.io
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: cert-manager
+    # Role/RoleBinding de leader election que o chart cria em kube-system.
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+  clusterResourceWhitelist:
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: cert-manager.io
+      kind: ClusterIssuer
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-cnpg
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: CloudNativePG operator and Barman Cloud plugin.
+  sourceRepos:
+    - https://cloudnative-pg.github.io/charts
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: cnpg-system
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-external-secrets
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: External Secrets Operator and the OCI cluster store.
+  sourceRepos:
+    - https://charts.external-secrets.io
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: external-secrets
+  clusterResourceWhitelist:
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: external-secrets.io
+      kind: ClusterSecretStore
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-minecraft
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Minecraft workload and its node-aware backup RBAC.
+  sourceRepos:
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: minecraft
+    # Role/RoleBinding do backup para ler Volumes/Backups do Longhorn.
+    - server: https://kubernetes.default.svc
+      namespace: longhorn-system
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    # Sem ClusterRole(Binding): o RBAC do backup e so Role/RoleBinding
+    # namespaced. O orfao minecraft-backup-pv-read (#45) ja foi podado.
+    # VAP minecraft-backup-longhorn-ownership (#45): restringe o SA do backup a
+    # objetos Longhorn minecraft-*. Project exclusivo do minecraft, entao a
+    # permissao de criar politica de admissao nao vaza para outros apps.
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-networking
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Traefik, ExternalDNS and MetalLB configuration.
+  sourceRepos:
+    - https://kubernetes-sigs.github.io/external-dns
+    - https://traefik.github.io/charts
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: external-dns
+    - server: https://kubernetes.default.svc
+      namespace: metallb-system
+    - server: https://kubernetes.default.svc
+      namespace: traefik
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: networking.k8s.io
+      kind: IngressClass
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-observability
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: VictoriaMetrics stack and monitoring configuration.
+  sourceRepos:
+    - https://victoriametrics.github.io/helm-charts/
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: monitoring
+    # Service vmks-core-dns (scrape do CoreDNS) que o chart cria em kube-system.
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-storage
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Longhorn controller and backup target configuration.
+  sourceRepos:
+    - https://charts.longhorn.io
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: longhorn-system
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    - group: scheduling.k8s.io
+      kind: PriorityClass
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-workloads
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Namespaced OCI workloads without cluster-wide RBAC.
+  sourceRepos:
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: ai-memory
+    - server: https://kubernetes.default.svc
+      namespace: mcp
+    - server: https://kubernetes.default.svc
+      namespace: teamspeak
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+---
+# Projeto proprio do Cowrie (OCI M6). O honeypot precisa de uma
+# ValidatingAdmissionPolicy (recurso de cluster) que substitui o enforce do PSA
+# que o hostPort 22 impede. Abrir VAP no oci-workloads daria a ai-memory, mcp e
+# teamspeak o poder de criar politicas de admissao para o cluster inteiro; aqui
+# o poder fica restrito a um unico app, com destino so no namespace honeypot.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-honeypot
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Cowrie honeypot plus its admission policy.
+  sourceRepos:
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: honeypot
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding

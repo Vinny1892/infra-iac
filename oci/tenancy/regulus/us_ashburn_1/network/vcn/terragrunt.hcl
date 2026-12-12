@@ -22,18 +22,24 @@ inputs = {
   availability_domains       = ["jnRJ:US-ASHBURN-AD-1", "jnRJ:US-ASHBURN-AD-2"]
   vcn_name                   = "MainVCN"
 
-  # Sem IP residencial fixo desde a troca de provedor: o SSH real nao tem mais
-  # como ser restringido por CIDR. A compensacao e sair da 22 (porta alta), so
-  # chave publica no sshd e o Cowrie ocupando a 22 como sensor.
-  ssh_allowed_cidr = "0.0.0.0/0"
+  # SSH real (porta alta) so de dentro da VCN. Nao ha IP residencial fixo para
+  # restringir por CIDR, entao a internet inteira fica de fora: o operador entra
+  # por sessao do OCI Bastion (unit network/bastion), cujo endpoint privado vive
+  # na VCN, e os agentes administram a partir do mercurio, que ja esta na VCN.
+  # Ver scripts/oci-owner-apply.sh (acesso via Bastion) antes de reabrir isto — e o
+  # rollback, se um dia o Bastion faltar, esta descrito la.
+  #
+  # A regra da VCN abaixo ja cobre esta porta; ela fica explicita aqui porque o
+  # atom sempre cria a regra de SSH, e deixar 0.0.0.0/0 nela reabriria o SSH.
+  ssh_allowed_cidr = "10.20.0.0/16"
   ssh_port         = 62222
 
   additional_ingress_rules = [
     # Tráfego interno da VCN, liberado por inteiro. Duas razões independentes:
     #
     # 1. O cluster de dois nodes precisa disso. O agent da danebola alcança a
-    #    API na 6443 só porque ela está aberta ao mundo — por acaso, não por
-    #    desenho. Mas 8472/udp (VXLAN do flannel) e 10250 (kubelet) não tinham
+    #    API na 6443 por esta regra, pelo IP privado da vm-regulus — a 6443 não
+    #    é mais aberta ao mundo. E 8472/udp (VXLAN do flannel) e 10250 (kubelet) não tinham
     #    regra nenhuma: sem elas a rede pod-a-pod entre nodes não sobe, o
     #    `kubectl logs` em pod da danebola falha e o Longhorn não replica entre
     #    os nodes. O iptables das duas VMs já libera essas portas; quem barrava
@@ -56,9 +62,14 @@ inputs = {
     # TeamSpeak 6. Web/SSH Query continuam exclusivamente internos.
     { source = "0.0.0.0/0", protocol = "17", udp_options = { min = 9987, max = 9987 }, description = "TeamSpeak 6 - voz" },
     { source = "0.0.0.0/0", protocol = "6", tcp_options = { min = 30033, max = 30033 }, description = "TeamSpeak 6 - transferencia de arquivo" },
-    { source = "0.0.0.0/0", protocol = "6", tcp_options = { min = 6443, max = 6443 } },
+    # Sem regra publica para a 6443 (API do k3s): ela so responde pela VCN, pela
+    # regra acima. kubectl de fora da VCN passa por tunel do OCI Bastion.
+    #
     # Honeypot: a 22 nao serve mais SSH real, o trafego cai no Cowrie (hostPort
-    # 22 -> containerPort 2222) no namespace honeypot.
+    # 22 -> containerPort 2222) no namespace honeypot. A security list e da
+    # subnet, entao a regra tambem alcanca a 22 do mercurio e da danebola, onde
+    # nenhum processo escuta nessa porta (sshd na 62222): a conexao e recusada.
+    # Fechar a 22 so nelas exige NSG por VNIC, nao esta lista.
     { source = "0.0.0.0/0", protocol = "6", tcp_options = { min = 22, max = 22 }, description = "Honeypot Cowrie" },
   ]
 }

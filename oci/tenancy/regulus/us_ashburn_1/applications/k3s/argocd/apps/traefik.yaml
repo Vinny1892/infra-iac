@@ -8,7 +8,7 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: default
+  project: oci-networking
   sources:
     - repoURL: https://traefik.github.io/charts
       chart: traefik

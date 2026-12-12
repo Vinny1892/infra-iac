@@ -4,8 +4,8 @@ metadata:
   name: minecraft-backup
   namespace: minecraft
 ---
-# O Job le somente o PVC proprio, executa o RCON no pod do Minecraft e consulta
-# o PV que identifica o volume Longhorn.
+# O Job le somente o PVC e o Deployment do Minecraft. O RCON usa o Service
+# interno e, portanto, nao precisa de acesso a pods nem ao subrecurso exec.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -13,13 +13,9 @@ metadata:
   namespace: minecraft
 rules:
   - apiGroups: [""]
-    resources: ["persistentvolumeclaims", "pods"]
-    verbs: ["get", "list"]
-  - apiGroups: [""]
-    resources: ["pods/exec"]
-    verbs: ["create"]
-  # `kubectl exec deploy/minecraft` resolve o Deployment antes de selecionar o
-  # pod; nao concede escrita nem acesso a outros workloads.
+    resources: ["persistentvolumeclaims"]
+    resourceNames: ["minecraft-data"]
+    verbs: ["get"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
     resourceNames: ["minecraft"]
@@ -39,48 +35,30 @@ roleRef:
   kind: Role
   name: minecraft-backup
 ---
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: minecraft-backup-pv-read
-rules:
-  - apiGroups: [""]
-    resources: ["persistentvolumes"]
-    verbs: ["get"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: minecraft-backup-pv-read
-subjects:
-  - kind: ServiceAccount
-    name: minecraft-backup
-    namespace: minecraft
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: minecraft-backup-pv-read
----
-# A API do Longhorn fica atras do Service interno. Esta permissao permite
-# somente o proxy desse Service e leitura do estado dos backups/alvo.
+# O controller do Longhorn reconcilia Snapshot e Backup diretamente; o Job nao
+# recebe acesso ao endpoint administrativo (sem services/proxy). Nomes gerados
+# em runtime nao cabem em resourceNames, entao create/delete sao limitados
+# pela ValidatingAdmissionPolicy minecraft-backup-longhorn-ownership: so
+# objetos `minecraft-*` com a label de posse deste Job. Backups nao podem ser
+# apagados.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: minecraft-backup-longhorn
   namespace: longhorn-system
 rules:
-  - apiGroups: [""]
-    resources: ["services/proxy"]
-    # O apiserver autoriza um Service proxy pelo nome composto que inclui a
-    # porta do proxy, nao pelo nome simples do Service.
-    resourceNames: ["http:longhorn-backend:9500"]
-    verbs: ["get", "create"]
   - apiGroups: ["longhorn.io"]
-    resources: ["backups", "backuptargets", "snapshots"]
-    verbs: ["get", "list"]
+    resources: ["backuptargets"]
+    resourceNames: ["default"]
+    verbs: ["get"]
   - apiGroups: ["longhorn.io"]
     resources: ["snapshots"]
-    verbs: ["create", "delete"]
+    # list: varredura de snapshots orfaos do proprio fluxo (label de posse).
+    # O delete continua travado pela VAP; list e somente leitura.
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["longhorn.io"]
+    resources: ["backups"]
+    verbs: ["get", "create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

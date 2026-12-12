@@ -19,11 +19,14 @@ configs:
           orgs:
           - name: nonpeer
   rbac:
-    policy.default: role:readonly
+    # Deny por padrao: o Dex aceita qualquer membro da org `nonpeer`, mas so quem
+    # aparece em policy.csv recebe permissao. Vazio = nenhum papel (decisao
+    # 2026-12-09, auditoria OCI L2); antes era role:readonly para toda a org.
+    policy.default: ""
     # Por padrao o ArgoCD casa as regras de RBAC apenas contra o claim `sub`,
     # que no connector GitHub do Dex e o ID numerico do usuario (41531003), nao
     # o login. Sem isto, `g, Vinny1892, ...` nunca casa e todo acesso cai no
-    # policy.default (readonly) — o sintoma e "permission denied: applications,
+    # policy.default (hoje: nenhum) — o sintoma e "permission denied: applications,
     # sync, ..., sub: 41531003" mesmo com o login bem-sucedido.
     # `scopes` adiciona claims a serem examinados alem do `sub`.
     scopes: '[groups, preferred_username]'

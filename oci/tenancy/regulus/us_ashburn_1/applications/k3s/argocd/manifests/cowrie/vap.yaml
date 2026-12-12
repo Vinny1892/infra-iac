@@ -1,0 +1,105 @@
+# Substitui o enforce do PSA que o hostPort impede (ver namespace.yaml). Todo
+# pod criado no namespace honeypot precisa do perfil restricted completo e so
+# pode usar hostPort 22 -> containerPort 2222/TCP. Pod fora do perfil e
+# recusado na admissao, inclusive um criado a mao.
+#
+# CREATE do pod + UPDATE do subresource ephemeralcontainers. Nao casa UPDATE do
+# pod principal: o spec e quase todo imutavel, e isso faria o pod antigo
+# (anterior a politica) ter atualizacoes de metadata recusadas durante a troca.
+# O subresource precisa ser validado separadamente para que kubectl debug nao
+# injete um container fora do perfil depois da admissao inicial.
+#
+# Sync-wave -1: a politica entra antes do Deployment no mesmo sync. Se ela
+# recusar o pod novo, o Recreate ja derrubou o antigo e o honeypot fica fora;
+# por isso a politica foi exercitada com dry-run de servidor (pod do
+# Deployment aceito, pods fora do perfil recusados) antes do merge. Ao mexer no
+# Deployment, repita: kubectl create --dry-run=server de um Pod com o spec.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: honeypot-pod-hardening
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  variables:
+    - name: containers
+      expression: >-
+        object.spec.containers +
+        (has(object.spec.initContainers) ? object.spec.initContainers : []) +
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+  validations:
+    - expression: >-
+        !(has(object.spec.hostNetwork) && object.spec.hostNetwork) &&
+        !(has(object.spec.hostPID) && object.spec.hostPID) &&
+        !(has(object.spec.hostIPC) && object.spec.hostIPC)
+      message: honeypot nao aceita hostNetwork, hostPID nem hostIPC
+    - expression: >-
+        has(object.spec.automountServiceAccountToken) &&
+        object.spec.automountServiceAccountToken == false
+      message: honeypot exige automountServiceAccountToken=false
+    - expression: >-
+        has(object.spec.securityContext) &&
+        has(object.spec.securityContext.runAsNonRoot) &&
+        object.spec.securityContext.runAsNonRoot == true &&
+        has(object.spec.securityContext.seccompProfile) &&
+        object.spec.securityContext.seccompProfile.type == 'RuntimeDefault'
+      message: honeypot exige runAsNonRoot=true e seccompProfile RuntimeDefault no pod
+    - expression: >-
+        !has(object.spec.volumes) || object.spec.volumes.all(v,
+        has(v.configMap) || has(v.csi) || has(v.downwardAPI) ||
+        has(v.emptyDir) || has(v.ephemeral) ||
+        has(v.persistentVolumeClaim) || has(v.projected) || has(v.secret))
+      message: honeypot aceita apenas os tipos de volume do perfil restricted
+    - expression: >-
+        variables.containers.all(c, has(c.securityContext) &&
+        (!has(c.securityContext.runAsNonRoot) ||
+        c.securityContext.runAsNonRoot == true) &&
+        (!has(c.securityContext.runAsUser) ||
+        c.securityContext.runAsUser != 0) &&
+        (!has(c.securityContext.seccompProfile) ||
+        c.securityContext.seccompProfile.type in ['RuntimeDefault', 'Localhost']) &&
+        has(c.securityContext.allowPrivilegeEscalation) &&
+        c.securityContext.allowPrivilegeEscalation == false &&
+        !(has(c.securityContext.privileged) && c.securityContext.privileged) &&
+        has(c.securityContext.readOnlyRootFilesystem) &&
+        c.securityContext.readOnlyRootFilesystem == true &&
+        has(c.securityContext.capabilities) &&
+        has(c.securityContext.capabilities.drop) &&
+        'ALL' in c.securityContext.capabilities.drop &&
+        (!has(c.securityContext.capabilities.add) ||
+        size(c.securityContext.capabilities.add) == 0))
+      message: >-
+        todo container do honeypot precisa permanecer non-root, usar seccomp,
+        ter allowPrivilegeEscalation=false, privileged ausente/false,
+        readOnlyRootFilesystem=true, drop ALL e nenhuma capability adicionada
+    - expression: >-
+        variables.containers.all(c, !has(c.ports) || c.ports.all(p,
+        !has(p.hostPort) || p.hostPort == 0 ||
+        (p.hostPort == 22 && p.containerPort == 2222 &&
+        (!has(p.protocol) || p.protocol == 'TCP'))))
+      message: o unico hostPort permitido no honeypot e 22/TCP -> 2222
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: honeypot-pod-hardening
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: honeypot-pod-hardening
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: honeypot

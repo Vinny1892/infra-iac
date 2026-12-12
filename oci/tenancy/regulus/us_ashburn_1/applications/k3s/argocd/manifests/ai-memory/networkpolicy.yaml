@@ -1,0 +1,115 @@
+# Default-deny de ingress e egress no namespace (auditoria OCI M6). O ai-memory
+# e publico (memory.vinny.dev.br) e guarda a memoria de todos os agentes: um
+# RCE nele nao pode virar varredura do cluster, da VCN ou do metadata da OCI.
+#
+# O que fica aberto, e por que:
+# - entrada so do Traefik (o unico caminho publico) e do pod do backup (o
+#   CronJob chama ai-memory.ai-memory.svc:49374);
+# - saida, so para os pods app=ai-memory e app=ai-memory-backup: CoreDNS,
+#   internet em 80/443 (LLM OpenAI/Gemini e o S3 do backup) e, no backup, o
+#   servidor. Faixas privadas, CGNAT e link-local (169.254.169.254, metadata
+#   da OCI) ficam de fora. Pod novo no namespace (debug, sidecar) nasce sem
+#   rede nenhuma ate ganhar allow explicito.
+#
+# Limite conhecido: NetworkPolicy nao filtra o trafego do pod para o proprio
+# node (kube-router aceita); a protecao contra o host e o PSA/securityContext.
+#
+# As probes do kubelet nao precisam de regra: o controlador de NetworkPolicy
+# do k3s (kube-router) sempre aceita trafego originado no proprio node.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: ai-memory
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ai-memory-ingress
+  namespace: ai-memory
+spec:
+  podSelector:
+    matchLabels:
+      app: ai-memory
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+        - podSelector:
+            matchLabels:
+              app: ai-memory-backup
+      ports:
+        - port: 49374
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress
+  namespace: ai-memory
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: ["ai-memory", "ai-memory-backup"]
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 80
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backup-to-server
+  namespace: ai-memory
+spec:
+  podSelector:
+    matchLabels:
+      app: ai-memory-backup
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: ai-memory
+      ports:
+        - port: 49374
+          protocol: TCP
