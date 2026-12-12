@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2086
+# SSH_OPTS e comandos SSH compostos sao bundles deliberadamente divididos em
+# palavras; transformar este script inteiro em arrays fica fora deste hardening.
 set -euo pipefail
 
 # Ferramentas instaladas no escopo do usuario (como o kubectl usado pelo
@@ -33,11 +36,29 @@ HARDENED_SSH_PORT="${REGULUS_HARDENED_SSH_PORT:-62222}"
 SSH_USER="ubuntu"
 KUBECONFIG_PATH="${K3S_OCI_KUBECONFIG:-$HOME/.kube/k3s-oci.yaml}"
 TEMP_SSH_KEY=""
-SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15"
+TEMP_KUBECONFIG=""
+KNOWN_HOSTS_FILE=""
+REGULUS_SSH_HOST_KEY_SHA256="${REGULUS_SSH_HOST_KEY_SHA256:-}"
+DANEBOLA_SSH_HOST_KEY_SHA256="${DANEBOLA_SSH_HOST_KEY_SHA256:-}"
+SSH_OPTS=""
+
+# O instalador e imutavel (tag da mesma versao do binario) e seu conteudo e
+# autenticado antes de executar. Atualizar a versao exige atualizar o hash no
+# mesmo commit; baixar get.k3s.io e executar no pipe nao e uma cadeia de supply
+# chain aceitavel.
+K3S_VERSION="v1.36.4+k3s1"
+K3S_INSTALL_URL="https://raw.githubusercontent.com/k3s-io/k3s/v1.36.4+k3s1/install.sh"
+K3S_INSTALL_SHA256="46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"
 
 cleanup() {
   if [ -n "$TEMP_SSH_KEY" ] && [ -f "$TEMP_SSH_KEY" ]; then
     rm -f "$TEMP_SSH_KEY"
+  fi
+  if [ -n "$KNOWN_HOSTS_FILE" ] && [ -f "$KNOWN_HOSTS_FILE" ]; then
+    rm -f "$KNOWN_HOSTS_FILE"
+  fi
+  if [ -n "$TEMP_KUBECONFIG" ] && [ -f "$TEMP_KUBECONFIG" ]; then
+    rm -f "$TEMP_KUBECONFIG"
   fi
 }
 
@@ -52,9 +73,52 @@ preflight_check() {
 }
 
 prepare_ssh_key() {
-  TEMP_SSH_KEY=$(mktemp /tmp/regulus-ssh-key.XXXXXX)
+  TEMP_SSH_KEY=$(mktemp "${TMPDIR:-/tmp}/regulus-ssh-key.XXXXXX")
   op read --out-file "$TEMP_SSH_KEY" --file-mode 0600 --force "$SSH_KEY_REF" >/dev/null
   SSH_KEY="$TEMP_SSH_KEY"
+  KNOWN_HOSTS_FILE=$(mktemp "${TMPDIR:-/tmp}/regulus-known-hosts.XXXXXX")
+  chmod 600 "$KNOWN_HOSTS_FILE"
+  SSH_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN_HOSTS_FILE -o LogLevel=ERROR -o ConnectTimeout=15"
+}
+
+# O ssh-keyscan sozinho e vulneravel a MITM. A chave coletada pela rede so entra
+# no known_hosts se seu SHA256 bater com o fingerprint obtido previamente por um
+# canal confiavel (console serial OCI ou sessao OCI Bastion vinculada ao OCID).
+# Veja docs/OCI-SSH-HOST-KEYS.md. O fingerprint nao e segredo e deve ser passado
+# no ambiente; o deploy para antes do primeiro SSH se ele estiver ausente.
+prepare_known_host() {
+  local vm_ip="$1" expected="$2" role="$3"
+  local candidates line actual matched=false p
+
+  if [[ ! "$expected" =~ ^SHA256:[A-Za-z0-9+/]+={0,2}$ ]]; then
+    echo "ERROR: fingerprint SSH de $role ausente ou invalido."
+    echo "  Defina ${role^^}_SSH_HOST_KEY_SHA256 conforme docs/OCI-SSH-HOST-KEYS.md."
+    return 1
+  fi
+
+  candidates=$(mktemp "${TMPDIR:-/tmp}/ssh-host-key-candidates.XXXXXX")
+  for p in 22 "$HARDENED_SSH_PORT"; do
+    ssh-keyscan -T 10 -p "$p" -t ed25519 "$vm_ip" 2>/dev/null >> "$candidates" || true
+  done
+
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    actual=$(printf '%s\n' "$line" | ssh-keygen -lf - -E sha256 | awk '{print $2}')
+    if [ "$actual" = "$expected" ]; then
+      # Autoriza a MESMA chave validada nas duas portas. Isto permite que o
+      # harden_ssh_port valide a porta nova sem fazer novo TOFU depois da troca.
+      printf '%s %s %s\n' "$vm_ip" "$(awk '{print $2}' <<< "$line")" "$(awk '{print $3}' <<< "$line")" >> "$KNOWN_HOSTS_FILE"
+      printf '[%s]:%s %s %s\n' "$vm_ip" "$HARDENED_SSH_PORT" "$(awk '{print $2}' <<< "$line")" "$(awk '{print $3}' <<< "$line")" >> "$KNOWN_HOSTS_FILE"
+      matched=true
+    fi
+  done < "$candidates"
+  rm -f "$candidates"
+
+  if [ "$matched" != true ]; then
+    echo "ERROR: host key de $role ($vm_ip) nao confere com o fingerprint confiavel."
+    echo "  Conexao recusada; confirme replacement/console antes de atualizar o fingerprint."
+    return 1
+  fi
 }
 
 # Endereco pelo qual o script fala com a VM: SEMPRE o IP privado.
@@ -162,44 +226,57 @@ get_danebola_ip() {
 # (2/8) — aritmetica de scheduler que quebra em silencio no dia que alguem
 # mexer no request ou no tamanho da VM.
 join_agent() {
-  local server_ip="$1" agent_ip="$2" token version
+  local server_ip="$1" agent_ip="$2" version remote_script remote_script_b64
 
-  # A versao vem do server que esta rodando, nao de uma constante aqui. Ter o
-  # numero em dois lugares (locals da unit e este script) e a mesma armadilha do
-  # par seed/ArgoCD: divergem em silencio e o agent entra com versao diferente
-  # do control plane.
+  # O agent usa a versao fixada e autenticada deste script. Antes de instalar,
+  # recusa um server divergente para nao formar cluster com minor/patch mistos.
   version=$(ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$server_ip" \
     "k3s --version | head -1 | awk '{print \$3}'")
-  if [ -z "${version:-}" ]; then
-    echo "ERROR: nao consegui ler a versao do k3s no server."
+  if [ "$version" != "$K3S_VERSION" ]; then
+    echo "ERROR: server roda '${version:-desconhecida}', esperado '$K3S_VERSION'."
     exit 1
   fi
-  echo "==> Server roda k3s $version; o agent vai usar a mesma."
-
-  echo "==> Lendo o token do server..."
-  token=$(ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$server_ip" \
-    "sudo cat /var/lib/rancher/k3s/server/node-token")
-  if [ -z "${token:-}" ]; then
-    echo "ERROR: token do k3s vazio; o server subiu?"
-    exit 1
-  fi
+  echo "==> Server roda a versao fixada $K3S_VERSION."
 
   echo "==> Instalando k3s agent na danebola ($agent_ip)..."
   # O MTU nao vai como flag: K3s v1.36 nao oferece --flannel-mtu. O cloud-init
   # da unit danebola ja limitou enp0s6 a 1500 antes daqui, entao o Flannel deriva
   # MTU 1450 para o VXLAN e para os veths.
-  ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$agent_ip" \
-    "curl -sfL https://get.k3s.io \
-       | sudo INSTALL_K3S_VERSION='$version' \
-              K3S_URL='https://$server_ip:6443' \
-              K3S_TOKEN='$token' \
-              sh -s - agent --node-label workload=minecraft"
+  # O script remoto chega codificado no argumento (nao e sensivel); o stdin fica
+  # reservado ao token. O token nunca entra em argv/local variable desta maquina:
+  # flui server -> stdin do agent -> arquivo 0600, removido pelo trap. No agent,
+  # ele vai ao ambiente preservado do sudo, nao a linha de comando. O instalador
+  # persiste o ambiente do servico em arquivo root-only para futuros restarts.
+  remote_script=$(cat <<REMOTE_SCRIPT
+set -euo pipefail
+umask 077
+token_file=\$(mktemp "\${TMPDIR:-/tmp}/k3s-token.XXXXXX")
+installer=\$(mktemp "\${TMPDIR:-/tmp}/k3s-install.XXXXXX")
+cleanup_join() { rm -f "\$token_file" "\$installer"; }
+trap cleanup_join EXIT
+chmod 600 "\$token_file"
+cat > "\$token_file"
+test -s "\$token_file"
+curl -fsSL '$K3S_INSTALL_URL' -o "\$installer"
+printf '%s  %s\n' '$K3S_INSTALL_SHA256' "\$installer" | sha256sum -c -
+INSTALL_K3S_VERSION='$K3S_VERSION'
+K3S_URL='https://$server_ip:6443'
+K3S_TOKEN=\$(cat "\$token_file")
+export INSTALL_K3S_VERSION K3S_URL K3S_TOKEN
+sudo --preserve-env=INSTALL_K3S_VERSION,K3S_URL,K3S_TOKEN \
+  sh "\$installer" agent --node-label workload=minecraft
+sudo chmod 600 /etc/systemd/system/k3s-agent.service.env
+unset K3S_TOKEN
+REMOTE_SCRIPT
+)
+  remote_script_b64=$(printf '%s' "$remote_script" | base64 -w0)
+  ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$server_ip" "sudo cat /var/lib/rancher/k3s/server/node-token" | ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$agent_ip" "bash -c \"\$(printf '%s' '$remote_script_b64' | base64 --decode)\""
 
   echo "==> Aguardando a danebola aparecer Ready no cluster..."
   local i
   for i in $(seq 1 40); do
     if ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$server_ip" \
-         "kubectl get nodes --no-headers 2>/dev/null | grep -c ' Ready'" 2>/dev/null \
+         "sudo k3s kubectl get nodes --no-headers 2>/dev/null | grep -c ' Ready'" 2>/dev/null \
          | grep -q '^2$'; then
       echo "  cluster com 2 nodes Ready."
       return 0
@@ -242,6 +319,22 @@ configure_regulus_host() {
   echo "Host $host_role configurado."
 }
 
+verify_host_baseline() {
+  local vm_ip="$1" host_role="$2" port="$3"
+  local kubeconfig_check="true"
+
+  if [ "$host_role" = "vm-regulus" ]; then
+    kubeconfig_check="test \"\$(stat -c '%a' /etc/rancher/k3s/k3s.yaml)\" = 600"
+  fi
+  echo "==> Verificando baseline pos-boot em $host_role..."
+  ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" \
+    "sudo sh -c '$kubeconfig_check' && systemctl is-enabled unattended-upgrades.service && systemctl is-enabled apt-daily.timer && systemctl is-enabled apt-daily-upgrade.timer && systemctl is-active unattended-upgrades.service && systemctl is-active apt-daily.timer && systemctl is-active apt-daily-upgrade.timer"
+  if [ "$host_role" = "vm-regulus" ]; then
+    echo "  kubeconfig: $(ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" "sudo stat -c '%a' /etc/rancher/k3s/k3s.yaml")"
+  fi
+  echo "  unattended-upgrades: enabled"
+}
+
 # Reaplica o configure-regulus-host.sh nas duas VMs, sem tocar em mais nada.
 #
 # Existe porque autorizar ou revogar uma chave nao pode custar um ciclo de
@@ -255,7 +348,7 @@ configure_regulus_host() {
 # assumir a 22 falaria com o Cowrie — que aceita a conexao e nao configura
 # nada.
 configure_hosts() {
-  local vm_ip danebola_ip
+  local vm_ip danebola_ip vm_port danebola_port
 
   vm_ip=$( (cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip) )
   if [ -z "${vm_ip:-}" ]; then
@@ -269,8 +362,14 @@ configure_hosts() {
     exit 1
   fi
 
-  configure_regulus_host "$vm_ip" "vm-regulus" "$(detect_ssh_port "$vm_ip")"
-  configure_regulus_host "$danebola_ip" "danebola" "$(detect_ssh_port "$danebola_ip")"
+  prepare_known_host "$vm_ip" "$REGULUS_SSH_HOST_KEY_SHA256" REGULUS
+  prepare_known_host "$danebola_ip" "$DANEBOLA_SSH_HOST_KEY_SHA256" DANEBOLA
+  vm_port=$(detect_ssh_port "$vm_ip")
+  danebola_port=$(detect_ssh_port "$danebola_ip")
+  configure_regulus_host "$vm_ip" "vm-regulus" "$vm_port"
+  configure_regulus_host "$danebola_ip" "danebola" "$danebola_port"
+  verify_host_baseline "$vm_ip" "vm-regulus" "$vm_port"
+  verify_host_baseline "$danebola_ip" "danebola" "$danebola_port"
 }
 
 # Move o sshd da 22 para a porta alta, liberando a 22 para o honeypot.
@@ -507,6 +606,8 @@ harden_ssh_crypto_hosts() {
     echo "ERROR: IP da vm-regulus ou da danebola indisponivel; as units tem state?"
     exit 1
   fi
+  prepare_known_host "$vm_ip" "$REGULUS_SSH_HOST_KEY_SHA256" REGULUS
+  prepare_known_host "$danebola_ip" "$DANEBOLA_SSH_HOST_KEY_SHA256" DANEBOLA
   # Uma VM por vez: se a primeira falhar, a segunda nem e tocada.
   harden_ssh_crypto "$vm_ip"
   harden_ssh_crypto "$danebola_ip"
@@ -540,9 +641,9 @@ flannel_node_step() {
 verify_flannel_wireguard() {
   local vm_ip="$1" danebola_ip="$2"
   local kc="sudo k3s kubectl"
-  local s_vm="ssh -i $SSH_KEY -p $(detect_ssh_port "$vm_ip") $SSH_OPTS $SSH_USER@$vm_ip"
-  local s_db="ssh -i $SSH_KEY -p $(detect_ssh_port "$danebola_ip") $SSH_OPTS $SSH_USER@$danebola_ip"
-  local i out cidr_vm cidr_db
+  local s_vm s_db i out cidr_vm cidr_db
+  s_vm="ssh -i $SSH_KEY -p $(detect_ssh_port "$vm_ip") $SSH_OPTS $SSH_USER@$vm_ip"
+  s_db="ssh -i $SSH_KEY -p $(detect_ssh_port "$danebola_ip") $SSH_OPTS $SSH_USER@$danebola_ip"
 
   # 1. Os dois nodes Ready e anunciando backend wireguard.
   for i in $(seq 1 30); do
@@ -594,6 +695,8 @@ configure_flannel_wireguard() {
     echo "ERROR: IP da vm-regulus ou da danebola indisponivel; as units tem state?"
     exit 1
   fi
+  prepare_known_host "$vm_ip" "$REGULUS_SSH_HOST_KEY_SHA256" REGULUS
+  prepare_known_host "$danebola_ip" "$DANEBOLA_SSH_HOST_KEY_SHA256" DANEBOLA
   # Preflight antes de qualquer mudanca: o PSK precisa estar legivel.
   psk_len=$(op read "$FLANNEL_WG_PSK_REF" | base64 -d 2>/dev/null | wc -c)
   if [ "$psk_len" != 32 ]; then
@@ -637,7 +740,7 @@ wait_for_k3s() {
   echo "==> VM IP: $vm_ip — aguardando K3s ficar Ready (cloud-init)..." >&2
   local retries=60
   for i in $(seq 1 $retries); do
-    if $SSH "kubectl get nodes 2>/dev/null | grep -q ' Ready'" 2>/dev/null; then
+    if $SSH "sudo k3s kubectl get nodes 2>/dev/null | grep -q ' Ready'" 2>/dev/null; then
       echo "K3s pronto." >&2
       echo "$vm_ip"
       return 0
@@ -653,11 +756,13 @@ fetch_kubeconfig() {
   local vm_ip="$1"
   echo "==> Buscando kubeconfig da VM..."
   mkdir -p "$(dirname "$KUBECONFIG_PATH")"
+  TEMP_KUBECONFIG=$(mktemp "${TMPDIR:-/tmp}/k3s-oci-raw.XXXXXX")
+  chmod 600 "$TEMP_KUBECONFIG"
 
   local retries=20
   local success=false
   for i in $(seq 1 $retries); do
-    if ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$vm_ip" "cat /etc/rancher/k3s/k3s.yaml" > /tmp/k3s-oci-raw.yaml 2>/dev/null; then
+    if ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$vm_ip" "sudo cat /etc/rancher/k3s/k3s.yaml" > "$TEMP_KUBECONFIG" 2>/dev/null; then
       success=true
       break
     fi
@@ -670,8 +775,10 @@ fetch_kubeconfig() {
     exit 1
   fi
 
-  sed "s/127.0.0.1/$vm_ip/g" /tmp/k3s-oci-raw.yaml > "$KUBECONFIG_PATH"
+  sed "s/127.0.0.1/$vm_ip/g" "$TEMP_KUBECONFIG" > "$KUBECONFIG_PATH"
   chmod 600 "$KUBECONFIG_PATH"
+  rm -f "$TEMP_KUBECONFIG"
+  TEMP_KUBECONFIG=""
   echo "Kubeconfig salvo em $KUBECONFIG_PATH"
 }
 
@@ -920,10 +1027,11 @@ destroy() {
   local cleanup_vm_ip cleanup_vm_port cluster_cleanup=true
   cleanup_vm_ip=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip) || true
   if [ -n "${cleanup_vm_ip:-}" ]; then
+    prepare_known_host "$cleanup_vm_ip" "$REGULUS_SSH_HOST_KEY_SHA256" REGULUS
     cleanup_vm_port=$(detect_ssh_port "$cleanup_vm_ip")
     SSH_PORT="$cleanup_vm_port"
     if ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$cleanup_vm_ip" \
-         "test -r /etc/rancher/k3s/k3s.yaml"; then
+         "sudo test -r /etc/rancher/k3s/k3s.yaml"; then
       fetch_kubeconfig "$cleanup_vm_ip"
     elif [ -n "${MINECRAFT_VERIFIED_BACKUP:-}" ]; then
       # Retomada explicita: a tentativa anterior ja concluiu pre-destroy, Helm e
@@ -973,6 +1081,7 @@ destroy() {
   local danebola_ip danebola_port
   danebola_ip=$(get_danebola_ip) || true
   if [ -n "${danebola_ip:-}" ]; then
+    prepare_known_host "$danebola_ip" "$DANEBOLA_SSH_HOST_KEY_SHA256" DANEBOLA
     danebola_port=$(detect_ssh_port "$danebola_ip")
     echo "==> Desinstalando o k3s agent na danebola ($danebola_ip)..."
     timeout 300 ssh -i "$SSH_KEY" -p "$danebola_port" $SSH_OPTS \
@@ -1077,12 +1186,15 @@ case "$MODE" in
     preflight_check
     provision_vm
     prepare_ssh_key
-    VM_IP=$(wait_for_k3s)
+    VM_IP=$( (cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip) )
     DANEBOLA_IP=$(get_danebola_ip)
-    if [ -z "${DANEBOLA_IP:-}" ]; then
-      echo "ERROR: IP da danebola indisponivel; o apply da unit falhou?"
+    if [ -z "${VM_IP:-}" ] || [ -z "${DANEBOLA_IP:-}" ]; then
+      echo "ERROR: IP da vm-regulus ou da danebola indisponivel; o apply falhou?"
       exit 1
     fi
+    prepare_known_host "$VM_IP" "$REGULUS_SSH_HOST_KEY_SHA256" REGULUS
+    prepare_known_host "$DANEBOLA_IP" "$DANEBOLA_SSH_HOST_KEY_SHA256" DANEBOLA
+    VM_IP=$(wait_for_k3s)
 
     # O volume do Longhorn tem de estar montado nas DUAS VMs antes de o
     # deploy_helms instalar o Longhorn: e o mount que da ao node os 100 GB.

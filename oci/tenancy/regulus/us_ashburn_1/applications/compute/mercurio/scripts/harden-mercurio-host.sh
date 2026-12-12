@@ -10,10 +10,12 @@
 # roda com no-new-privileges), e o user_data da instancia nao pode mudar:
 # metadata nova forca REPLACEMENT na OCI e apagaria o /opt/data.
 #
-# Faz duas coisas, as duas idempotentes:
+# Faz tres coisas, todas idempotentes:
 #   1. sshd so com KEX pos-quantico (sntrup761x25519) e host key ed25519 — o
 #      mesmo drop-in que o `deploy.sh ssh-crypto` poe na regulus e na danebola;
-#   2. remove pins obsoletos de *.vinny.dev.br no /etc/hosts. O de
+#   2. religa unattended-upgrades e os timers apt-daily, que o user_data desliga
+#      no primeiro boot (corrida do lock do apt) e nunca devolvia (achado M8c);
+#   3. remove pins obsoletos de *.vinny.dev.br no /etc/hosts. O de
 #      grafana-mcp apontava para um IP privado antigo da regulus e deixava o MCP
 #      do Grafana inacessivel; alem disso, o Traefik agora so aceita ML-KEM, que
 #      o OpenSSL 3.0 daqui nao fala, entao o caminho tem de ser pelo Cloudflare.
@@ -41,6 +43,15 @@ else
   echo "  nenhum pin de *.vinny.dev.br."
 fi
 
+echo "==> atualizacoes automaticas"
+# O runcmd do cloud-init so roda no primeiro boot, entao religar aqui persiste.
+systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+for unit in unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer; do
+  systemctl is-enabled --quiet "$unit" || { echo "ERROR: $unit nao esta enabled."; exit 1; }
+  systemctl is-active --quiet "$unit" || { echo "ERROR: $unit nao esta ativo."; exit 1; }
+done
+echo "  unattended-upgrades e timers apt enabled e ativos."
+
 echo "==> sshd (porta $PORT)"
 systemd-run --unit=mercurio-pqc-rollback --on-active=180 \
   /bin/sh -c "rm -f $DROPIN; systemctl restart ssh" >/dev/null
@@ -53,9 +64,15 @@ sshd -t
 systemctl restart ssh
 sleep 2
 
-O="-p $PORT -o BatchMode=yes -o LogLevel=INFO -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o PreferredAuthentications=none"
-pos=$(ssh $O -o KexAlgorithms="$PQ_KEX" nobody@127.0.0.1 true 2>&1 || true)
-neg=$(ssh $O -o KexAlgorithms=curve25519-sha256 nobody@127.0.0.1 true 2>&1 || true)
+KNOWN_HOSTS=$(mktemp "${TMPDIR:-/tmp}/mercurio-known-hosts.XXXXXX")
+trap 'rm -f "$KNOWN_HOSTS"' EXIT
+chmod 600 "$KNOWN_HOSTS"
+# A validacao e contra loopback: fixa diretamente a chave publica local em vez
+# de confiar numa coleta pela rede, mesmo sendo a rede local.
+printf '[127.0.0.1]:%s %s\n' "$PORT" "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" > "$KNOWN_HOSTS"
+O=(-p "$PORT" -o BatchMode=yes -o LogLevel=INFO -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS" -o ConnectTimeout=5 -o PreferredAuthentications=none)
+pos=$(ssh "${O[@]}" -o KexAlgorithms="$PQ_KEX" nobody@127.0.0.1 true 2>&1 || true)
+neg=$(ssh "${O[@]}" -o KexAlgorithms=curve25519-sha256 nobody@127.0.0.1 true 2>&1 || true)
 case "$pos" in *"Permission denied"*) ;; *) echo "ERROR: KEX pos-quantico nao passou: $pos"; echo "rollback em ate 3 min."; exit 1;; esac
 case "$neg" in *"no matching key exchange method"*) ;; *) echo "ERROR: KEX classico ainda aceito."; echo "rollback em ate 3 min."; exit 1;; esac
 
