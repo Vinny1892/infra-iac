@@ -19,7 +19,7 @@ spec:
         # O nginx so le default.conf no start. Mudou fortuna-nginx? Incremente
         # aqui para forcar o rollout. O HTML/SVG nao precisa: volume de
         # ConfigMap sem subPath e atualizado pelo kubelet em ~1 min.
-        fortuna.vinny.dev.br/nginx-config-revision: "1"
+        fortuna.vinny.dev.br/nginx-config-revision: "2"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

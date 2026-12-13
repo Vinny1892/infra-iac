@@ -199,6 +199,26 @@ func TestFortunaConfigMapsCarryTheSite(t *testing.T) {
 	}
 }
 
+// O Rocket Loader da zona reescreve o HTML na borda: troca o type do <script>
+// inline e injeta /cdn-cgi/.../rocket-loader.min.js, que a CSP bloqueia. O
+// script de reveal nunca roda e as secoes .reveal ficam com opacity 0.
+// `no-transform` faz o Cloudflare entregar o HTML intacto.
+func TestFortunaOriginForbidsEdgeTransforms(t *testing.T) {
+	t.Parallel()
+	docs := fortunaResources(t)
+	conf, _ := dig(findResource(t, docs, "ConfigMap", "fortuna-nginx"), "data", "default.conf").(string)
+	if !regexp.MustCompile(`add_header\s+Cache-Control\s+"[^"]*\bno-transform\b[^"]*"\s+always;`).MatchString(conf) {
+		t.Errorf("fortuna-nginx must send Cache-Control: no-transform so Cloudflare does not rewrite the page")
+	}
+
+	// nginx so le default.conf no start: mudar a config sem mudar a revisao
+	// deixa o pod antigo servindo a config velha.
+	deploy := findResource(t, docs, "Deployment", "fortuna")
+	if rev := dig(deploy, "spec", "template", "metadata", "annotations", "fortuna.vinny.dev.br/nginx-config-revision"); rev != "2" {
+		t.Errorf("nginx-config-revision = %v, want \"2\" after the no-transform change", rev)
+	}
+}
+
 func TestFortunaIsPublishedThroughTraefikWithLetsEncrypt(t *testing.T) {
 	t.Parallel()
 	docs := fortunaResources(t)

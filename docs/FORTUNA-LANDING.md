@@ -39,6 +39,15 @@ Recurso externo novo na página (fonte, imagem, script de outro domínio)
 precisa entrar na CSP de `configmap-nginx.yaml`, senão o navegador bloqueia
 sem erro visível no servidor.
 
+**`Cache-Control: no-transform` é obrigatório.** A zona tem o Rocket Loader
+ligado: na borda, o Cloudflare troca o `type` do `<script>` inline e injeta
+`/cdn-cgi/.../rocket-loader.min.js`, que a CSP bloqueia. O script de reveal
+não roda e todas as seções `.reveal` ficam com opacity 0, ou seja, página em
+branco com HTTP 200 e pod saudável. Para conferir, compare o sha256 do HTML
+servido em `https://fortuna.vinny.dev.br/` com o da fonte: precisam ser
+iguais. O sha de dentro do pod não serve, porque a reescrita acontece depois
+dele.
+
 ## TLS no Cloudflare
 
 O host está no ruleset `k3s-origin-full-strict` da unit
