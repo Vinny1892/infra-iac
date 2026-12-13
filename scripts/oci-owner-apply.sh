@@ -28,12 +28,12 @@
 # Var:  OCI_CLI_PROFILE (padrao DEFAULT), AWS_STATE_PROFILE (padrao personal).
 #       K3S_USE_MERCURIO_KEY=true quando a vm-regulus foi criada pelo deploy
 #       automatizado: nela so a chave op://Lab-IAC/Mercurio SSH esta autorizada,
-#       e a prova SSH do passo 5 (get-kubeconfig.sh) recusaria a chave pessoal.
+#       e a prova SSH do passo 5 recusaria a chave pessoal.
 #
 # Uso de fora da VCN depois do fechamento (sessao manual):
 #   oci bastion session create-port-forwarding --bastion-id <id> \
 #     --target-private-ip <IP privado> --target-port 62222 \
-#     --ssh-public-key-file <pub> --session-ttl 10800 --wait-for-state ACTIVE
+#     --ssh-public-key-file <pub> --session-ttl 10800 --wait-for-state SUCCEEDED
 #   ssh -i <priv> -N -L 2222:<IP privado>:62222 -p 22 \
 #     <session-id>@host.bastion.us-ashburn-1.oci.oraclecloud.com
 #   e entao `ssh -p 2222 ubuntu@127.0.0.1` / get-kubeconfig.sh com
@@ -48,7 +48,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OCI_DIR="$REPO_ROOT/oci/tenancy/regulus/us_ashburn_1"
 BASTION_UNIT="$OCI_DIR/network/bastion"
 VM_UNIT="$OCI_DIR/applications/compute/vm"
-GET_KUBECONFIG="$OCI_DIR/applications/k3s/get-kubeconfig.sh"
 IAM_SCRIPT="$REPO_ROOT/scripts/oci-apply-iam-object-storage.sh"
 REGION="us-ashburn-1"
 OCI_CLI_PROFILE="${OCI_CLI_PROFILE:-DEFAULT}"
@@ -153,13 +152,22 @@ bastion_plan_guard() {
     die "plan de network/bastion falhou"
   fi
   [[ "$rc" -eq 0 ]] && return 0
-  tg "$BASTION_UNIT" show -json "$WORK_DIR/bastion.tfplan" 2>/dev/null >"$WORK_DIR/bastion-plan.json"
+  # Fail-closed: roda em `bastion_plan_guard || brc=$?` (errexit desligado).
+  # Toda etapa precisa de `|| die`; show/jq falhando ou JSON invalido nao
+  # podem virar "so o create do Bastion" — com --yes isso iria direto ao apply.
+  tg "$BASTION_UNIT" show -json "$WORK_DIR/bastion.tfplan" 2>/dev/null >"$WORK_DIR/bastion-plan.json" \
+    || die "show -json do plan de network/bastion falhou; guarda indisponivel, nada aplicado"
+  jq -e '.resource_changes | type == "array"' "$WORK_DIR/bastion-plan.json" >/dev/null 2>&1 \
+    || die "show -json de network/bastion nao devolveu JSON de plan valido; nada aplicado"
   bad="$(jq -r '[.resource_changes[]
       | select(.change.actions != ["no-op"] and .change.actions != ["read"])
       | select(.address != "oci_bastion_bastion.this" or .change.actions != ["create"])
-      | "\(.address): \(.change.actions | join("+"))"] | .[]' "$WORK_DIR/bastion-plan.json")"
+      | "\(.address): \(.change.actions | join("+"))"] | .[]' "$WORK_DIR/bastion-plan.json")" \
+    || die "guarda do plan de network/bastion falhou ao ler acoes; nada aplicado"
   [[ -z "$bad" ]] || { printf '%s\n' "$bad" >&2; die "plan de network/bastion tem acao inesperada — nada aplicado"; }
-  n="$(jq '[.resource_changes[] | select(.change.actions == ["create"])] | length' "$WORK_DIR/bastion-plan.json")"
+  n="$(jq '[.resource_changes[] | select(.change.actions == ["create"])] | length' "$WORK_DIR/bastion-plan.json")" \
+    || die "guarda do plan de network/bastion falhou ao contar creates; nada aplicado"
+  [[ "$n" == "1" ]] || die "plan de network/bastion com $n creates (esperado exatamente 1); nada aplicado"
   log "network/bastion: $n a criar, 0 alterar, 0 destruir"
   return 2
 }
@@ -235,11 +243,20 @@ prove_admin_path() {
   open_tunnel "$bastion_id" "$private_ip" 62222 "$LOCAL_SSH_PORT"
   open_tunnel "$bastion_id" "$private_ip" 6443 "$LOCAL_API_PORT"
 
-  log "Prova: SSH + kubectl pelo tunel (get-kubeconfig.sh em kubeconfig temporario)"
-  REGULUS_SSH_HOST=127.0.0.1 REGULUS_SSH_PORT="$LOCAL_SSH_PORT" \
-    K3S_API_SERVER="https://127.0.0.1:$LOCAL_API_PORT" K3S_OCI_KUBECONFIG="$WORK_DIR/kubeconfig" \
-    bash "$GET_KUBECONFIG" >"$WORK_DIR/kube.log" 2>&1 \
-    || { mask <"$WORK_DIR/kube.log" >&2; die "SSH/kubectl pelo Bastion falhou — NAO feche a security list"; }
+  # SSH proprio, sem o get-kubeconfig.sh (que desliga a checagem de host key):
+  # known_hosts temporario com accept-new, so a chave do operador (ou a do
+  # Mercurio, se a VM foi criada pelo deploy automatizado).
+  local key_ref="op://Personal/Pessoal/private key?ssh-format=openssh"
+  [[ "${K3S_USE_MERCURIO_KEY:-false}" == "true" ]] && key_ref="op://Lab-IAC/Mercurio SSH/private key"
+  op read --out-file "$WORK_DIR/vm_key" --file-mode 0600 --force "$key_ref" >/dev/null \
+    || die "nao consegui ler a chave SSH da vm-regulus no 1Password"
+  log "Prova: SSH + kubectl pelo tunel (kubeconfig temporario)"
+  ssh -i "$WORK_DIR/vm_key" -p "$LOCAL_SSH_PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+      -o UserKnownHostsFile="$WORK_DIR/known_hosts" -o LogLevel=ERROR -o ConnectTimeout=15 \
+      ubuntu@127.0.0.1 "cat /etc/rancher/k3s/k3s.yaml" >"$WORK_DIR/k3s.yaml" 2>"$WORK_DIR/kube.log" \
+    || { mask <"$WORK_DIR/kube.log" >&2; die "SSH pelo Bastion falhou — NAO feche a security list"; }
+  grep -q 'https://127.0.0.1:6443' "$WORK_DIR/k3s.yaml" || die "k3s.yaml lido pelo tunel sem o server esperado"
+  sed "s#https://127.0.0.1:6443#https://127.0.0.1:$LOCAL_API_PORT#g" "$WORK_DIR/k3s.yaml" >"$WORK_DIR/kubeconfig"
   READY_NODES="$(kubectl --kubeconfig "$WORK_DIR/kubeconfig" get nodes --no-headers 2>/dev/null \
     | awk '$2 == "Ready"' | wc -l | tr -d ' ')"
   [[ "$READY_NODES" -ge 1 ]] || die "kubectl pelo Bastion sem node Ready"

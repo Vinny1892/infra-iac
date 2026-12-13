@@ -46,6 +46,25 @@ AWS_STATE_PROFILE="${AWS_STATE_PROFILE:-personal}"
 OCI_CLI_PROFILE="${OCI_CLI_PROFILE:-DEFAULT}"
 OCI_CONFIG_FILE="${OCI_CLI_CONFIG_FILE:-$HOME/.oci/config}"
 MAX_APPLY_ATTEMPTS=3
+# Os 14 creates do primeiro apply (PR #50, QA do Anubis). O primeiro plan da
+# execucao precisa ser exatamente este conjunto, ou nenhuma mudanca (rerun
+# depois de um sucesso). Retentativas dentro da mesma execucao (lifecycle
+# ainda propagando) aceitam so um subconjunto dele.
+EXPECTED_CREATES="oci_identity_group.longhorn_backup
+oci_identity_policy.leo_object_storage
+oci_identity_policy.lifecycle_service
+oci_identity_policy.longhorn_backup
+oci_identity_user.longhorn_backup
+oci_identity_user_capabilities_management.longhorn_backup
+oci_identity_user_group_membership.longhorn_backup
+oci_objectstorage_bucket.longhorn
+oci_objectstorage_bucket.mercurio
+oci_objectstorage_bucket.tfstate
+oci_objectstorage_object_lifecycle_policy.longhorn
+oci_objectstorage_object_lifecycle_policy.mercurio
+oci_objectstorage_object_lifecycle_policy.tfstate
+terraform_data.lifecycle_policy_propagation"
+PLAN_GUARD_FIRST=1
 
 ASSUME_YES=0
 PLAN_ONLY=0
@@ -186,6 +205,18 @@ plan_with_guard() {
     printf '%s\n' "$bad" >&2
     die "plan tem acao diferente de create (destroy/replace/update) — nada foi aplicado"
   fi
+  local creates unexpected
+  creates="$(jq -r '.resource_changes[] | select(.change.actions == ["create"]) | .address' "$WORK_DIR/plan.json" | LC_ALL=C sort)" \
+    || die "guarda do plan falhou ao listar creates; nada foi aplicado"
+  unexpected="$(LC_ALL=C comm -23 <(printf '%s\n' "$creates") <(printf '%s\n' "$EXPECTED_CREATES" | LC_ALL=C sort))"
+  if [[ -n "$unexpected" ]]; then
+    printf '    inesperado: %s\n' $unexpected >&2
+    die "plan cria recurso fora dos 14 esperados — nada foi aplicado"
+  fi
+  if [[ "$PLAN_GUARD_FIRST" -eq 1 && "$creates" != "$(printf '%s\n' "$EXPECTED_CREATES" | LC_ALL=C sort)" ]]; then
+    die "primeiro plan com $(wc -l <<<"$creates" | tr -d ' ') creates (esperado exatamente os 14, ou nenhuma mudanca) — nada foi aplicado"
+  fi
+  PLAN_GUARD_FIRST=0
   log "Plan: $(jq '[.resource_changes[] | select(.change.actions == ["create"])] | length' "$WORK_DIR/plan.json") recursos a criar, 0 alterar, 0 destruir"
   jq -r '.resource_changes[] | select(.change.actions == ["create"]) | "    + \(.address)"' "$WORK_DIR/plan.json" >&2
   return 2

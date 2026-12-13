@@ -86,3 +86,74 @@ func TestOCIOwnerApplyBastionSessionFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// Executa bastion_plan_guard com `tg` falso: plan acusa mudanca (rc=2) e o
+// `show -json` segue o modo pedido. A guarda roda sob `|| brc=$?` (errexit
+// desligado), entao qualquer falha precisa matar o script, senao --yes
+// seguiria direto para o apply.
+func runBastionGuard(t *testing.T, showMode string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", `
+set -euo pipefail
+export OCI_OWNER_APPLY_LIB_ONLY=1
+SCRIPT="$0" SHOW_MODE="$1"
+set --
+source "$SCRIPT"
+one='{"resource_changes":[{"address":"oci_bastion_bastion.this","change":{"actions":["create"]}}]}'
+two='{"resource_changes":[{"address":"oci_bastion_bastion.this","change":{"actions":["create"]}},{"address":"oci_bastion_bastion.this2","change":{"actions":["create"]}}]}'
+upd='{"resource_changes":[{"address":"oci_bastion_bastion.this","change":{"actions":["update"]}}]}'
+tg() {
+  case "$2" in
+    plan) return 2 ;;
+    show)
+      case "$SHOW_MODE" in
+        one) printf '%s\n' "$one" ;;
+        two) printf '%s\n' "$two" ;;
+        update) printf '%s\n' "$upd" ;;
+        fail) return 1 ;;
+        garbage) printf 'INFO terragrunt: lendo config\n' ;;
+        no-changes-key) printf '%s\n' '{"format_version":"1.2"}' ;;
+      esac ;;
+    *) return 99 ;;
+  esac
+}
+brc=0
+bastion_plan_guard || brc=$?
+echo "BRC=$brc"
+`, filepath.Join(repoRoot(t), ownerApplyEntrypoint), showMode)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestOCIOwnerApplyBastionGuardAcceptsOnlyOneCreate(t *testing.T) {
+	t.Parallel()
+	out, err := runBastionGuard(t, "one")
+	require.NoError(t, err, "1 create do Bastion deve passar: %s", out)
+	assert.Contains(t, out, "BRC=2")
+}
+
+func TestOCIOwnerApplyBastionGuardFailsClosed(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"two", "update", "fail", "garbage", "no-changes-key"} {
+		mode := mode
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			out, err := runBastionGuard(t, mode)
+			require.Error(t, err, "guarda do Bastion (%s) precisa abortar: %s", mode, out)
+			assert.NotContains(t, out, "BRC=", "a guarda nao pode retornar para o fluxo de apply (%s)", mode)
+			assert.Contains(t, out, "nada aplicado")
+		})
+	}
+}
+
+// A prova do passo 5 nao usa o get-kubeconfig.sh legado nem desliga a
+// verificacao de host key.
+func TestOCIOwnerApplyAdminProofChecksHostKeys(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyEntrypoint))
+	require.NoError(t, err)
+	s := string(script)
+	assert.NotContains(t, s, "StrictHostKeyChecking=no")
+	assert.NotContains(t, s, `bash "$GET_KUBECONFIG"`)
+	assert.Contains(t, s, `UserKnownHostsFile="$WORK_DIR/known_hosts"`)
+}
