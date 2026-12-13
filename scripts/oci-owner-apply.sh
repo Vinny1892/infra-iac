@@ -26,6 +26,9 @@
 #
 # Uso:  bash scripts/oci-owner-apply.sh [--yes] [--plan-only]
 # Var:  OCI_CLI_PROFILE (padrao DEFAULT), AWS_STATE_PROFILE (padrao personal).
+#       K3S_USE_MERCURIO_KEY=true quando a vm-regulus foi criada pelo deploy
+#       automatizado: nela so a chave op://Lab-IAC/Mercurio SSH esta autorizada,
+#       e a prova SSH do passo 5 (get-kubeconfig.sh) recusaria a chave pessoal.
 #
 # Uso de fora da VCN depois do fechamento (sessao manual):
 #   oci bastion session create-port-forwarding --bastion-id <id> \
@@ -175,23 +178,49 @@ wait_bastion_active() {
 }
 
 open_tunnel() {
-  local bastion_id="$1" target_ip="$2" target_port="$3" local_port="$4" sid
-  sid="$(oci_cli bastion session create-port-forwarding --bastion-id "$bastion_id" \
+  local bastion_id="$1" target_ip="$2" target_port="$3" local_port="$4" sid out state=""
+  # O create e assincrono: --wait-for-state so aceita estados do work request
+  # (SUCCEEDED...), nao ACTIVE, e a saida e o work request — o id da sessao
+  # vem em .data.resources[].identifier (entity-type SessionResource).
+  out="$(oci_cli bastion session create-port-forwarding --bastion-id "$bastion_id" \
       --target-private-ip "$target_ip" --target-port "$target_port" \
       --ssh-public-key-file "$WORK_DIR/session.pub" --session-ttl "$SESSION_TTL" \
       --display-name "owner-apply-probe-$target_port" \
-      --wait-for-state ACTIVE --max-wait-seconds 600 2>/dev/null | jq -r '.data.id // empty')" \
+      --wait-for-state SUCCEEDED --wait-for-state FAILED --wait-for-state CANCELED \
+      --max-wait-seconds 600 2>/dev/null)" \
     || die "falha ao criar sessao do Bastion (porta $target_port)"
-  [[ -n "$sid" ]] || die "sessao do Bastion sem id (porta $target_port)"
+  sid="$(jq -r 'first(.data.resources[]? | select(."entity-type" == "SessionResource") | .identifier) // empty' <<<"$out" 2>/dev/null)" || sid=""
+  [[ "$sid" == ocid1.bastionsession.* ]] || die "sessao do Bastion sem id (porta $target_port)"
   SESSION_IDS+=("$sid")
-  ssh -i "$WORK_DIR/session" -N -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=accept-new \
-      -o UserKnownHostsFile="$WORK_DIR/known_hosts" -o ServerAliveInterval=30 -o LogLevel=ERROR \
-      -L "127.0.0.1:$local_port:$target_ip:$target_port" -p 22 \
-      "$sid@host.bastion.$REGION.oci.oraclecloud.com" &
-  TUNNEL_PIDS+=("$!")
-  for _ in $(seq 1 30); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$local_port") 2>/dev/null; then return 0; fi
-    sleep 2
+  [[ "$(jq -r '.data.status // empty' <<<"$out")" == "SUCCEEDED" ]] \
+    || die "work request da sessao do Bastion nao terminou em SUCCEEDED (porta $target_port)"
+  for _ in $(seq 1 40); do
+    state="$(oci_cli bastion session get --session-id "$sid" 2>/dev/null | jq -r '.data."lifecycle-state" // empty')"
+    [[ "$state" == "ACTIVE" ]] && break
+    sleep 5
+  done
+  [[ "$state" == "ACTIVE" ]] || die "sessao do Bastion nao ficou ACTIVE (porta $target_port, estado: ${state:-desconhecido})"
+  # IdentitiesOnly: sem ele o ssh oferece antes as chaves do agente e o Bastion
+  # recusa ("Permission denied (publickey)") por excesso de tentativas.
+  # A sessao ACTIVE pode levar alguns segundos para aceitar a chave: o ssh e
+  # reiniciado enquanto morrer antes de o tunel abrir.
+  local attempt pid
+  for attempt in 1 2 3 4 5; do
+    ssh -i "$WORK_DIR/session" -N -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$WORK_DIR/known_hosts" \
+        -o ServerAliveInterval=30 -o LogLevel=ERROR \
+        -L "127.0.0.1:$local_port:$target_ip:$target_port" -p 22 \
+        "$sid@host.bastion.$REGION.oci.oraclecloud.com" &
+    pid=$!
+    TUNNEL_PIDS+=("$pid")
+    for _ in $(seq 1 15); do
+      if (exec 3<>"/dev/tcp/127.0.0.1/$local_port") 2>/dev/null; then return 0; fi
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 2
+    done
+    kill "$pid" 2>/dev/null || true
+    log "tunel do Bastion para a porta $target_port ainda nao abriu (tentativa $attempt/5)"
+    sleep 10
   done
   die "tunel do Bastion para a porta $target_port nao abriu"
 }
@@ -263,4 +292,6 @@ main() {
   echo "Proximo passo (agente, sem API key do dono): aplicar network/vcn (fecha 6443/62222 publicos)"
 }
 
-main
+if [[ "${OCI_OWNER_APPLY_LIB_ONLY:-0}" != "1" ]]; then
+  main
+fi
