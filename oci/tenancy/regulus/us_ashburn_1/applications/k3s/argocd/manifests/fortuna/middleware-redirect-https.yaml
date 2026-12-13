@@ -1,0 +1,19 @@
+# http://fortuna.vinny.dev.br -> https://fortuna.vinny.dev.br, no Traefik.
+#
+# O redirectScheme decide o esquema atual pelo X-Forwarded-Proto. Ele só
+# reflete o que o visitante usou porque os entrypoints web/websecure confiam
+# nas faixas da Cloudflare (forwardedHeaders.trustedIPs em values/traefik.yaml).
+# Assim funciona tanto em Flexible (Cloudflare -> origin por http) quanto em
+# Full/Strict (Cloudflare -> origin por https), sem loop.
+#
+# Referenciado só pelo Ingress `fortuna` como
+# `fortuna-redirect-https@kubernetescrd` (<namespace>-<nome>).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-https
+  namespace: fortuna
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true

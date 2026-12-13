@@ -13,7 +13,8 @@ Site estático público servido pelo k3s OCI. Tudo via GitOps: a Application
 | ConfigMap `fortuna-nginx` | `default.conf`: porta 8080, `server_tokens off`, CSP autocontida e headers de segurança, `/healthz`. |
 | Service `fortuna` | ClusterIP 80 → 8080. |
 | Certificate `fortuna-vinny-dev-br` | ClusterIssuer `letsencrypt-prod` (DNS-01 Cloudflare), Secret `fortuna-tls`. |
-| Ingress `fortuna` | `ingressClassName: traefik`; o external-dns cria o A proxied no Cloudflare. |
+| Ingress `fortuna` | `ingressClassName: traefik`; o external-dns cria o A proxied no Cloudflare. Middleware `fortuna-redirect-https@kubernetescrd`. |
+| Middleware `redirect-https` | `redirectScheme` https permanente (301 em GET, 308 nos demais). Só o Ingress da Fortuna o usa. |
 | NetworkPolicy | `default-deny-all` + `fortuna`: entrada só de pods do Traefik na 8080; **egress vazio**. |
 
 Namespace criado pela Application com PSA `restricted` (enforce/warn/audit)
@@ -48,6 +49,35 @@ servido em `https://fortuna.vinny.dev.br/` com o da fonte: precisam ser
 iguais. O sha de dentro do pod não serve, porque a reescrita acontece depois
 dele.
 
+## Redirect http → https (no Traefik, não na zona)
+
+`http://fortuna.vinny.dev.br/` responde `301 Location: https://fortuna.vinny.dev.br/`
+a partir do Traefik. O Middleware `redirect-https` decide o esquema atual pelo
+`X-Forwarded-Proto` (Traefik v3.7, `pkg/middlewares/redirect/redirect_scheme.go`:
+o header tem precedência sobre `req.TLS`).
+
+O detalhe que faz isso funcionar é o `forwardedHeaders.trustedIPs` dos
+entrypoints `web` e `websecure` em `values/traefik.yaml`, com as faixas oficiais
+da Cloudflare (`https://www.cloudflare.com/ips-v4` e `ips-v6`). Sem ele, o
+Traefik apaga o `X-Forwarded-Proto` de quem não é confiável e regrava com o
+esquema da conexão Cloudflare → origin, e aí:
+
+- em **Flexible** a Cloudflare sempre chega por http → redirect em loop;
+- em **Full/Strict** a Cloudflare sempre chega por https → o redirect nunca dispara.
+
+Com a confiança, o header é o esquema que o **visitante** usou e o redirect é
+correto nos dois modos. Cliente que bate direto no IP da origem não está na
+lista e não consegue forjar `X-Forwarded-*`.
+
+Se a Cloudflare publicar faixas novas, atualize `values/traefik.yaml` e
+`tests/unit/traefik_values_test.go` juntos. Faixa faltando significa, para
+visitas que entrem por ela, redirect em loop (Flexible) ou ausente
+(Full/Strict); não há exposição de segurança.
+
+Efeito colateral: o `X-Forwarded-For` da Cloudflare passa a ser preservado, e
+o rate limit do `mcp` (`ipStrategy.depth: 1`) agora enxerga o cliente real em
+vez de um único balde global.
+
 ## TLS no Cloudflare
 
 O host está no ruleset `k3s-origin-full-strict` da unit
@@ -60,7 +90,9 @@ host funciona, mas o trecho Cloudflare → origin fica no modo global da zona
 ## Testes
 
 `tests/unit/fortuna_landing_test.go` (Application, Deployment, ConfigMaps,
-Ingress/Certificate, NetworkPolicy e ruleset) e
+Ingress/Certificate, redirect, NetworkPolicy e ruleset),
+`tests/unit/traefik_values_test.go` (faixas Cloudflare confiáveis, hostPorts e
+TLS pós-quântico) e
 `tests/unit/argocd_appprojects_test.go` (allowlist do `oci-workloads`).
 
 ```bash
