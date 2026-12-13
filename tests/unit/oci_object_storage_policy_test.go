@@ -482,7 +482,9 @@ source "$1"
 APPLIED="$2" SHOW_MODE="$3"
 PLAN_ONLY=0 ASSUME_YES=1 MAX_APPLY_ATTEMPTS=1
 sleep() { :; }
-creates='{"resource_changes":[{"address":"oci_objectstorage_bucket.a","change":{"actions":["create"]}}]}'
+creates="$(printf '%s\n' "$EXPECTED_CREATES" | jq -R . | jq -sc '{resource_changes: map({address: ., change: {actions: ["create"]}})}')"
+partial="$(printf '%s\n' "$EXPECTED_CREATES" | head -13 | jq -R . | jq -sc '{resource_changes: map({address: ., change: {actions: ["create"]}})}')"
+stranger='{"resource_changes":[{"address":"oci_objectstorage_bucket.a","change":{"actions":["create"]}}]}'
 replace='{"resource_changes":[{"address":"oci_objectstorage_bucket.tfstate","change":{"actions":["delete","create"]}}]}'
 tg() {
   case "$2" in
@@ -490,6 +492,8 @@ tg() {
     show)
       case "$SHOW_MODE" in
         creates) printf '%s\n' "$creates" ;;
+        partial) printf '%s\n' "$partial" ;;
+        stranger) printf '%s\n' "$stranger" ;;
         fail) return 1 ;;
         garbage-replace) printf 'INFO terragrunt: lendo config\n%s\n' "$replace" ;;
         garbage-creates) printf 'INFO terragrunt: lendo config\n%s\n' "$creates" ;;
@@ -515,7 +519,7 @@ func TestOCIPlanGuardAppliesOnlyCreates(t *testing.T) {
 
 func TestOCIPlanGuardFailsClosed(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"fail", "garbage-replace", "garbage-creates", "no-changes-key"} {
+	for _, mode := range []string{"fail", "garbage-replace", "garbage-creates", "no-changes-key", "partial", "stranger"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			out, err, applied := runPlanGuard(t, mode)
