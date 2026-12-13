@@ -16,9 +16,9 @@ data:
         gzip on;
         gzip_types text/css image/svg+xml application/javascript;
 
-        # A pagina carrega Google Fonts e tem <style>/<script> inline; nada
-        # alem disso. Sem iframe, sem form, sem conexao de saida.
-        add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        # Site autocontido: CSS e scripts inline, imagem local; nada externo.
+        # Sem iframe, formulario ou conexao de saida.
+        add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
