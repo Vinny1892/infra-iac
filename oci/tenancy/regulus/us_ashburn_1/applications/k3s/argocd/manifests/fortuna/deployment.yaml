@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fortuna
+  namespace: fortuna
+  labels:
+    app: fortuna
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: fortuna
+  template:
+    metadata:
+      labels:
+        app: fortuna
+      annotations:
+        # O nginx so le default.conf no start. Mudou fortuna-nginx? Incremente
+        # aqui para forcar o rollout. O HTML/SVG nao precisa: volume de
+        # ConfigMap sem subPath e atualizado pelo kubelet em ~1 min.
+        fortuna.vinny.dev.br/nginx-config-revision: "1"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          # 1.30.6-alpine (stable), indice multi-arch com linux/arm64
+          # (sha256:4d831b13e3a78d153ba888f43a784a519944cb8f65a0fad07219a42e5db59456);
+          # o cluster e inteiramente aarch64. USER 101, porta 8080.
+          image: docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          # Pula o docker-entrypoint.sh: os scripts dele tentam reescrever
+          # /etc/nginx/conf.d, o que nao faz sentido com rootfs read-only e
+          # config vinda de ConfigMap.
+          command:
+            - nginx
+            - -g
+            - daemon off;
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: site
+              mountPath: /usr/share/nginx/html
+              readOnly: true
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+            # pid e temp paths do nginx.conf da imagem unprivileged ficam em /tmp.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: site
+          configMap:
+            name: fortuna-site
+            items:
+              - key: index.html
+                path: index.html
+              - key: curva10.svg
+                path: assets/curva10.svg
+        - name: nginx-conf
+          configMap:
+            name: fortuna-nginx
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fortuna
+  namespace: fortuna
+  labels:
+    app: fortuna
+spec:
+  type: ClusterIP
+  selector:
+    app: fortuna
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
