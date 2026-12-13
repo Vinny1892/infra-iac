@@ -1,0 +1,38 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: fortuna-vinny-dev-br
+  namespace: fortuna
+spec:
+  secretName: fortuna-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - fortuna.vinny.dev.br
+---
+# O external-dns cria o A proxied no Cloudflare a partir deste Ingress. O host
+# tambem precisa estar no ruleset k3s-origin-full-strict (unit k3s/dns), senao
+# o trecho Cloudflare -> origin fica em Flexible (HTTP puro).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fortuna
+  namespace: fortuna
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: fortuna.vinny.dev.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: fortuna
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - fortuna.vinny.dev.br
+      secretName: fortuna-tls

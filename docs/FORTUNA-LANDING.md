@@ -1,0 +1,59 @@
+# Landing FORTUNA — https://fortuna.vinny.dev.br
+
+Site estático público servido pelo k3s OCI. Tudo via GitOps: a Application
+`fortuna` (project `oci-workloads`) sincroniza
+`oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/fortuna/`.
+
+## O que roda
+
+| Recurso | Detalhe |
+|---|---|
+| Deployment `fortuna` | `nginxinc/nginx-unprivileged:1.30.6-alpine` pinado por digest de índice multi-arch (contém linux/arm64). 1 réplica, UID/GID 101, `runAsNonRoot`, seccomp `RuntimeDefault`, rootfs read-only, `drop: [ALL]`, sem escalada, sem token de ServiceAccount. Requests 10m/16Mi, limits 100m/64Mi. Probes HTTP em `/healthz`. |
+| ConfigMap `fortuna-site` | `index.html` + `curva10.svg` (montado em `assets/`). |
+| ConfigMap `fortuna-nginx` | `default.conf`: porta 8080, `server_tokens off`, CSP e headers de segurança, `/healthz`. |
+| Service `fortuna` | ClusterIP 80 → 8080. |
+| Certificate `fortuna-vinny-dev-br` | ClusterIssuer `letsencrypt-prod` (DNS-01 Cloudflare), Secret `fortuna-tls`. |
+| Ingress `fortuna` | `ingressClassName: traefik`; o external-dns cria o A proxied no Cloudflare. |
+| NetworkPolicy | `default-deny-all` + `fortuna`: entrada só de pods do Traefik na 8080; **egress vazio**. |
+
+Namespace criado pela Application com PSA `restricted` (enforce/warn/audit)
+via `managedNamespaceMetadata`. Sem PVC, sem LoadBalancer, sem serviço pago:
+reaproveita Traefik, cert-manager e external-dns. Custo incremental: zero.
+
+## Atualizar o conteúdo
+
+A fonte é o repo `fortuna`, `docs/site/`. O ConfigMap é cópia byte a byte;
+regenere com o comando do cabeçalho de `configmap-site.yaml` e confira:
+
+```bash
+yq '.data["index.html"] | @base64' configmap-site.yaml | base64 -d | sha256sum
+sha256sum <fortuna>/docs/site/index.html
+```
+
+HTML/SVG novos chegam ao pod sem rollout (volume de ConfigMap sem `subPath`,
+o kubelet atualiza em ~1 min). Mudança em `fortuna-nginx` exige incrementar a
+annotation `fortuna.vinny.dev.br/nginx-config-revision` do Deployment — o
+nginx só lê a config no start.
+
+Recurso externo novo na página (fonte, imagem, script de outro domínio)
+precisa entrar na CSP de `configmap-nginx.yaml`, senão o navegador bloqueia
+sem erro visível no servidor.
+
+## TLS no Cloudflare
+
+O host está no ruleset `k3s-origin-full-strict` da unit
+`oci/tenancy/regulus/us_ashburn_1/applications/k3s/dns` (Full strict + PQC
+até o Traefik). Essa unit é Terraform, não GitOps: aplicar exige o token
+`op://Lab-IAC/Cloudflare API Token/credential`. Enquanto não for aplicada, o
+host funciona, mas o trecho Cloudflare → origin fica no modo global da zona
+(Flexible, HTTP).
+
+## Testes
+
+`tests/unit/fortuna_landing_test.go` (Application, Deployment, ConfigMaps,
+Ingress/Certificate, NetworkPolicy e ruleset) e
+`tests/unit/argocd_appprojects_test.go` (allowlist do `oci-workloads`).
+
+```bash
+make test-unit
+```
