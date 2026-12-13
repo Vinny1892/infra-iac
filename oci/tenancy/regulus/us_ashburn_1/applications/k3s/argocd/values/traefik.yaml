@@ -12,11 +12,57 @@ updateStrategy:
 service:
   type: LoadBalancer
 
+# X-Forwarded-* só é confiável quando vem da Cloudflare.
+#
+# Os hosts públicos são proxied pela Cloudflare, e o Traefik recebe o IP da
+# borda como RemoteAddr (hostPort preserva a origem). De qualquer IP fora da
+# lista o Traefik apaga X-Forwarded-* e regrava com o esquema da conexão
+# Cloudflare -> origin. Com a lista, ele preserva o X-Forwarded-Proto que a
+# Cloudflare manda com o esquema que o VISITANTE usou, e é isso que o
+# Middleware redirectScheme (pkg/middlewares/redirect/redirect_scheme.go, que
+# dá precedência ao X-Forwarded-Proto sobre req.TLS) usa para decidir. Sem a
+# lista, o redirect loopa em Flexible (origin sempre em http) e nunca dispara
+# em Full/Strict (origin sempre em https).
+#
+# Efeito colateral desejado: o X-Forwarded-For da Cloudflare passa a chegar
+# inteiro, e o rate limit do mcp (ipStrategy depth 1) volta a ver o cliente
+# real em vez de um balde global.
+#
+# Fonte: https://www.cloudflare.com/ips-v4 e https://www.cloudflare.com/ips-v6,
+# conferidas em 2026-12-13. Atualize junto com tests/unit/traefik_values_test.go.
+# (A lista fica ancorada dentro de ports.web porque o values.schema.json do
+# chart recusa chaves extras no topo.)
 ports:
   web:
     hostPort: 80
+    forwardedHeaders:
+      trustedIPs: &cloudflareTrustedIPs
+        - 173.245.48.0/20
+        - 103.21.244.0/22
+        - 103.22.200.0/22
+        - 103.31.4.0/22
+        - 141.101.64.0/18
+        - 108.162.192.0/18
+        - 190.93.240.0/20
+        - 188.114.96.0/20
+        - 197.234.240.0/22
+        - 198.41.128.0/17
+        - 162.158.0.0/15
+        - 104.16.0.0/13
+        - 104.24.0.0/14
+        - 172.64.0.0/13
+        - 131.0.72.0/22
+        - 2400:cb00::/32
+        - 2606:4700::/32
+        - 2803:f800::/32
+        - 2405:b500::/32
+        - 2405:8100::/32
+        - 2a06:98c0::/29
+        - 2c0f:f248::/32
   websecure:
     hostPort: 443
+    forwardedHeaders:
+      trustedIPs: *cloudflareTrustedIPs
   minecraft:
     port: 25565
     expose:
