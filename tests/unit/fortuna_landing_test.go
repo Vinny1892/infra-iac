@@ -182,8 +182,11 @@ func TestFortunaConfigMapsCarryTheSite(t *testing.T) {
 	docs := fortunaResources(t)
 	site := findResource(t, docs, "ConfigMap", "fortuna-site")
 	index, _ := dig(site, "data", "index.html").(string)
-	if !strings.Contains(index, "<title>FORTUNA — BTC por regime de mercado</title>") || !strings.Contains(index, `src="assets/curva10.svg"`) {
+	if !strings.Contains(index, "<title>FORTUNA — postura por regime de mercado</title>") || !strings.Contains(index, `src="assets/curva10.svg"`) {
 		t.Errorf("ConfigMap fortuna-site index.html is not the FORTUNA landing page")
+	}
+	if strings.Contains(index, `src="http`) || strings.Contains(index, `href="http`) {
+		t.Errorf("ConfigMap fortuna-site must not depend on external scripts, images, fonts or styles")
 	}
 	svg, _ := dig(site, "data", "curva10.svg").(string)
 	if !strings.HasPrefix(svg, "<svg") || !strings.Contains(svg, "Curva de patrimônio do BTC") {
@@ -196,6 +199,9 @@ func TestFortunaConfigMapsCarryTheSite(t *testing.T) {
 		if !strings.Contains(conf, needle) {
 			t.Errorf("fortuna-nginx default.conf missing %q", needle)
 		}
+	}
+	if strings.Contains(conf, "fonts.googleapis.com") || strings.Contains(conf, "fonts.gstatic.com") {
+		t.Errorf("fortuna-nginx CSP must not allow removed third-party font dependencies")
 	}
 }
 
@@ -214,8 +220,8 @@ func TestFortunaOriginForbidsEdgeTransforms(t *testing.T) {
 	// nginx so le default.conf no start: mudar a config sem mudar a revisao
 	// deixa o pod antigo servindo a config velha.
 	deploy := findResource(t, docs, "Deployment", "fortuna")
-	if rev := dig(deploy, "spec", "template", "metadata", "annotations", "fortuna.vinny.dev.br/nginx-config-revision"); rev != "2" {
-		t.Errorf("nginx-config-revision = %v, want \"2\" after the no-transform change", rev)
+	if rev := dig(deploy, "spec", "template", "metadata", "annotations", "fortuna.vinny.dev.br/nginx-config-revision"); rev != "3" {
+		t.Errorf("nginx-config-revision = %v, want \"3\" after removing third-party font CSP allowances", rev)
 	}
 }
 

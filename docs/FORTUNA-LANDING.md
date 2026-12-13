@@ -10,7 +10,7 @@ Site estático público servido pelo k3s OCI. Tudo via GitOps: a Application
 |---|---|
 | Deployment `fortuna` | `nginxinc/nginx-unprivileged:1.30.6-alpine` pinado por digest de índice multi-arch (contém linux/arm64). 1 réplica, UID/GID 101, `runAsNonRoot`, seccomp `RuntimeDefault`, rootfs read-only, `drop: [ALL]`, sem escalada, sem token de ServiceAccount. Requests 10m/16Mi, limits 100m/64Mi. Probes HTTP em `/healthz`. |
 | ConfigMap `fortuna-site` | `index.html` + `curva10.svg` (montado em `assets/`). |
-| ConfigMap `fortuna-nginx` | `default.conf`: porta 8080, `server_tokens off`, CSP e headers de segurança, `/healthz`. |
+| ConfigMap `fortuna-nginx` | `default.conf`: porta 8080, `server_tokens off`, CSP autocontida e headers de segurança, `/healthz`. |
 | Service `fortuna` | ClusterIP 80 → 8080. |
 | Certificate `fortuna-vinny-dev-br` | ClusterIssuer `letsencrypt-prod` (DNS-01 Cloudflare), Secret `fortuna-tls`. |
 | Ingress `fortuna` | `ingressClassName: traefik`; o external-dns cria o A proxied no Cloudflare. |
@@ -35,9 +35,9 @@ o kubelet atualiza em ~1 min). Mudança em `fortuna-nginx` exige incrementar a
 annotation `fortuna.vinny.dev.br/nginx-config-revision` do Deployment — o
 nginx só lê a config no start.
 
-Recurso externo novo na página (fonte, imagem, script de outro domínio)
-precisa entrar na CSP de `configmap-nginx.yaml`, senão o navegador bloqueia
-sem erro visível no servidor.
+O site é autocontido: não carrega fontes, imagens ou scripts de terceiros. Se um
+recurso externo for introduzido no futuro, ele precisa ser justificado e entrar
+na CSP de `configmap-nginx.yaml`; caso contrário o navegador o bloqueia.
 
 **`Cache-Control: no-transform` é obrigatório.** A zona tem o Rocket Loader
 ligado: na borda, o Cloudflare troca o `type` do `<script>` inline e injeta
