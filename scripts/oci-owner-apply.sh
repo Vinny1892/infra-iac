@@ -16,7 +16,9 @@
 #      forwarding (chave efemera, TTL 30 min) ate a vm-regulus 62222 e 6443;
 #      SSH + `kubectl get nodes` pelo tunel. Sessoes apagadas no fim (trap).
 #   6. apply de IAM do Object Storage (scripts/oci-apply-iam-object-storage.sh
-#      --yes; ele tem os proprios guardas, CSK -> 1Password -> teste -> revoga AWS).
+#      --yes; ele tem os proprios guardas, CSK -> 1Password -> teste S3-compat).
+#      A chave AWS legada e o item dela NAO sao tocados: coexistem com a CSK
+#      (1 OCI + 1 AWS legado) ate o card D (t_0ebc3c63) revogar a AWS.
 #   7. resumo sem segredo, OCID, IP ou namespace.
 #
 # Depois disso o fechamento da security list (network/vcn) e aplicado pelo
