@@ -251,6 +251,58 @@ func TestFortunaIsPublishedThroughTraefikWithLetsEncrypt(t *testing.T) {
 	}
 }
 
+// http://fortuna.vinny.dev.br redireciona para https no Traefik. O
+// redirectScheme do Traefik decide o esquema pelo X-Forwarded-Proto, que so e
+// o do visitante porque os entrypoints confiam nas faixas da Cloudflare
+// (TestTraefikTrustsOnlyCloudflareForwardedHeaders). O Middleware fica no
+// namespace fortuna e so o Ingress da Fortuna o referencia.
+func TestFortunaRedirectsHTTPToHTTPSInTraefik(t *testing.T) {
+	t.Parallel()
+	docs := fortunaResources(t)
+
+	mw := findResource(t, docs, "Middleware", "redirect-https")
+	if dig(mw, "apiVersion") != "traefik.io/v1alpha1" || dig(mw, "metadata", "namespace") != "fortuna" {
+		t.Errorf("Middleware redirect-https must be traefik.io/v1alpha1 in namespace fortuna")
+	}
+	rs := dig(mw, "spec", "redirectScheme")
+	if dig(rs, "scheme") != "https" || dig(rs, "permanent") != true {
+		t.Errorf("Middleware redirect-https must be redirectScheme {scheme: https, permanent: true}, got %v", rs)
+	}
+	if port := dig(rs, "port"); port != nil && port != "443" {
+		t.Errorf("Middleware redirect-https must not redirect to a non-standard port, got %v", port)
+	}
+
+	ing := findResource(t, docs, "Ingress", "fortuna")
+	if got := dig(ing, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.middlewares"); got != "fortuna-redirect-https@kubernetescrd" {
+		t.Errorf("Ingress fortuna router.middlewares = %v, want fortuna-redirect-https@kubernetescrd", got)
+	}
+	// O router precisa existir nos dois entrypoints: no web para redirecionar e
+	// no websecure para servir (a Cloudflare em Full/Strict chega por 443
+	// mesmo quando o visitante usou http).
+	if ep := dig(ing, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.entrypoints"); ep != nil {
+		t.Errorf("Ingress fortuna must not pin router.entrypoints, got %v", ep)
+	}
+}
+
+// O redirect e da Fortuna; nenhum outro Ingress do cluster pode herdar o
+// middleware por engano.
+func TestOnlyFortunaUsesTheRedirectMiddleware(t *testing.T) {
+	t.Parallel()
+	paths, err := filepath.Glob(filepath.Join(fortunaArgoDir(t), "manifests", "*", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range loadYAMLDocs(t, paths...) {
+		if d["kind"] != "Ingress" {
+			continue
+		}
+		mws, _ := dig(d, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.middlewares").(string)
+		if strings.Contains(mws, "fortuna-redirect-https") && (dig(d, "metadata", "namespace") != "fortuna" || dig(d, "metadata", "name") != "fortuna") {
+			t.Errorf("Ingress %v/%v must not use fortuna-redirect-https", dig(d, "metadata", "namespace"), dig(d, "metadata", "name"))
+		}
+	}
+}
+
 func TestFortunaNetworkPolicyDeniesAllButTraefik(t *testing.T) {
 	t.Parallel()
 	docs := fortunaResources(t)

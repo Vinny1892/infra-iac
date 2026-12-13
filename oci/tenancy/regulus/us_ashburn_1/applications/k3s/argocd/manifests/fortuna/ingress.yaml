@@ -19,6 +19,10 @@ kind: Ingress
 metadata:
   name: fortuna
   namespace: fortuna
+  annotations:
+    # http -> https (301 em GET, 308 nos demais). Sem router.entrypoints: o
+    # router existe no web (onde redireciona) e no websecure (onde serve).
+    traefik.ingress.kubernetes.io/router.middlewares: fortuna-redirect-https@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:
