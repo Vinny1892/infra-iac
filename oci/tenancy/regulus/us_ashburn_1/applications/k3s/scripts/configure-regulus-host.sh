@@ -65,6 +65,57 @@ configure_application_firewall() {
   echo "  Portas do TeamSpeak 6 liberadas na vm-regulus."
 }
 
+configure_multipath() {
+  # O Ubuntu da OCI vem com multipathd ativo e sem blacklist. Os volumes do
+  # Longhorn chegam ao host como discos iSCSI do tgt local (vendor "IET",
+  # product "VIRTUAL-DISK"); quando o multipathd captura um deles num mapa
+  # dm-mpath, o /dev/sdX fica "em uso" e o NodeStageVolume do CSI falha para
+  # sempre com "already mounted or mount point busy". Foi o que deixou o
+  # vlsingle-vmks em ContainerCreating de 04/12 a 14/12/2026 (sdc -> mpatha).
+  # Ref.: https://longhorn.io/kb/troubleshooting-volume-with-multipath/
+  #
+  # O blacklist e por vendor/product, e nao por devnode "^sd", para nao
+  # depender da numeracao dos discos da OCI.
+  if ! command -v multipathd >/dev/null 2>&1; then
+    echo "  multipathd ausente; nada a configurar."
+    return 0
+  fi
+
+  local conf="/etc/multipath.conf" desired
+  desired=$(cat <<'CONF'
+defaults {
+    user_friendly_names yes
+}
+# Gerenciado pelo configure-regulus-host.sh (infra-iac). Discos do Longhorn
+# (tgt/iSCSI local) nao podem virar dm-mpath, senao o CSI nao monta o volume.
+blacklist {
+    device {
+        vendor "IET"
+        product "VIRTUAL-DISK"
+    }
+}
+CONF
+)
+
+  if [ -f "$conf" ] && [ "$(cat "$conf")" = "$desired" ]; then
+    echo "  $conf ja tem o blacklist do Longhorn."
+  else
+    printf '%s\n' "$desired" > "$conf"
+    echo "  blacklist do Longhorn gravado em $conf."
+  fi
+  multipathd reconfigure >/dev/null 2>&1 || true
+
+  # Solta mapas ja criados em cima de discos do Longhorn. `multipath -f` recusa
+  # mapa em uso, entao nao derruba nada montado; so libera o /dev/sdX para o CSI.
+  local map
+  for map in $(dmsetup ls --target multipath 2>/dev/null | awk '{print $1}'); do
+    if multipath -ll "$map" 2>/dev/null | grep -q 'IET,VIRTUAL-DISK'; then
+      multipath -f "$map" && echo "  mapa $map (Longhorn) removido." || \
+        echo "  mapa $map em uso; nao removido."
+    fi
+  done
+}
+
 wait_for_device() {
   for attempt in $(seq 1 60); do
     if [ -b "$DEVICE" ]; then
@@ -188,6 +239,7 @@ configure_longhorn_volume() {
 
 install_ssh_key
 configure_application_firewall
+configure_multipath
 configure_longhorn_volume
 
 findmnt "$LONGHORN_DIR"
