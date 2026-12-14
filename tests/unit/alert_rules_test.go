@@ -57,6 +57,14 @@ var requiredClusterHealthAlerts = []string{
 	"CronJobLastRunFailed",
 	"BackupNoRecentSuccess",
 	"LonghornBackupFailed",
+	"BackupJobFailed",
+	// VictoriaLogs (incidente vlsingle 04/12-14/12)
+	"VictoriaLogsNoIngestion",
+	"VictoriaLogsNotReady",
+	"VlagentQueueGrowing",
+	"VlagentDroppingLogs",
+	// storageReserved do Longhorn fora do git (ver values/longhorn.yaml)
+	"LonghornDiskReservationDrift",
 }
 
 func TestClusterHealthAlertRulesCoverRequiredFailures(t *testing.T) {

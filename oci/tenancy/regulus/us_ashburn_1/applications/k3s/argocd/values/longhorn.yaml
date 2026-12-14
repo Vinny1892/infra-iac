@@ -18,6 +18,27 @@
 # 03/12 a 14/12/2026, "insufficient storage" com 90 GB fisicos livres). Corrigido
 # em runtime para 10% (10508926156 bytes). Ao conferir capacidade, olhe o
 # storageReserved do disco, nao so este setting.
+#
+# POR QUE O storageReserved DO DISCO NAO E GERENCIADO PELO GIT (decisao de
+# 14/12/2026, cobrada pelo Leo como drift; excecao documentada da regra de
+# GitOps):
+# - A fonte declarativa e este setting (10%). Num cluster recriado pelo
+#   deploy.sh os discos nascem com 10%, entao o valor vivo e o do git sao o
+#   mesmo numero. A correcao em runtime so alinhou os discos antigos a ele.
+# - O nodes.longhorn.io e criado e reescrito o tempo todo pelo
+#   longhorn-manager. A chave do disco (default-disk-<hash>) e aleatoria por
+#   node e muda a cada recriacao, entao nao da para declarar estaticamente.
+#   Pior: um ArgoCD com selfHeal brigando por spec.disks pode remover um
+#   disco, e o Longhorn trata isso como pedido de remocao (evict das replicas).
+# - Guarda contra divergencia: o alerta LonghornDiskReservationDrift
+#   (manifests/monitoring/vmrule-cluster-health.yaml) dispara se algum disco
+#   sair de 10% +/- 1 ponto, e a checagem diaria do Atlas confere o mesmo.
+# - Para mudar o valor, mude primeiro ESTE setting e o alvo do alerta (PR).
+#   Depois reaplique nos discos existentes, por node, com
+#     kubectl -n longhorn-system patch nodes.longhorn.io <node> --type=json \
+#       -p '[{"op":"replace","path":"/spec/disks/<disco>/storageReserved","value":<bytes>}]'
+#   onde <bytes> = storageMaximum do disco x percentual. Esse e o unico patch
+#   manual autorizado aqui, e so depois do merge.
 defaultSettings:
   defaultReplicaCount: 2
   storageReservedPercentageForDefaultDisk: 10

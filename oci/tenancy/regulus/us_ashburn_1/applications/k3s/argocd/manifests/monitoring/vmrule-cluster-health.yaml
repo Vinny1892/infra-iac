@@ -329,6 +329,24 @@ spec:
             summary: "Backup {{ $labels.namespace }}/{{ $labels.cronjob }} sem sucesso ha mais de 26h"
             description: "Os backups sao diarios: mais de 26h sem sucesso significa ao menos uma noite perdida."
 
+        # Qualquer execucao de backup que falhou nas ultimas 24h, mesmo que um
+        # retry ou a noite seguinte tenha dado certo. O backup do Minecraft
+        # falhou em 07/12 e 08/12 (RBAC sem watch em pods) e em 11/12
+        # (snapshot com volume detached), e nao ha backup Completed dele entre
+        # 24/11 e 11/12 no target. Nada disso virou aviso. CronJobLastRunFailed
+        # so olha a ultima execucao e se cala quando a proxima passa.
+        - alert: BackupJobFailed
+          expr: |
+            max by (namespace, job_name) (kube_job_status_failed{job_name=~".*backup.*"} > 0)
+            and on (namespace, job_name)
+            max by (namespace, job_name) (time() - kube_job_created) < 86400
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Backup {{ $labels.namespace }}/{{ $labels.job_name }} falhou"
+            description: "kubectl -n {{ $labels.namespace }} logs job/{{ $labels.job_name }} --all-containers. O alerta fica ativo por 24h apos a falha, mesmo que a proxima execucao passe."
+
         # Jobs avulsos (sem CronJob dono); os de CronJob ficam com as regras
         # acima, que olham so a ultima execucao e nao o historico de falhas.
         - alert: JobFailed
@@ -352,6 +370,79 @@ spec:
           annotations:
             summary: "Backup Longhorn {{ $labels.backup }} do volume {{ $labels.volume }} em Error"
             description: "kubectl -n longhorn-system get backups.longhorn.io {{ $labels.backup }} -o yaml (status.error)."
+
+    # O incidente que originou este arquivo: o vlsingle ficou de 04/12 a 14/12
+    # sem ingerir log nenhum. As regras genericas de pod pegam o
+    # ContainerCreating; estas pegam o sintoma (log nao chega), qualquer que
+    # seja a causa.
+    - name: cluster-health.logs
+      interval: 1m
+      rules:
+        - alert: VictoriaLogsNoIngestion
+          expr: |
+            sum(rate(vl_rows_ingested_total{job="vlsingle-vmks"}[15m])) == 0
+            or absent(vl_rows_ingested_total{job="vlsingle-vmks"})
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "VictoriaLogs sem ingestao ha 15 min"
+            description: "Nenhuma linha de log entrou no vlsingle-vmks (ou ele nem responde ao scrape). Os logs do cluster estao sendo perdidos ou acumulando no vlagent."
+
+        - alert: VictoriaLogsNotReady
+          expr: |
+            (max(kube_deployment_status_replicas_available{namespace="monitoring", deployment="vlsingle-vmks"}) or vector(0)) < 1
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "vlsingle-vmks sem replica pronta ha 10 min"
+            description: "kubectl -n monitoring get pods -l app.kubernetes.io/name=vlsingle; veja eventos de FailedMount (runbook longhorn-multipath-mount-busy)."
+
+        # Fila do vlagent crescendo: o vlagent nao consegue entregar ao
+        # vlsingle e acumula em disco ate encher e descartar.
+        - alert: VlagentQueueGrowing
+          expr: |
+            max by (instance) (vlagent_remotewrite_pending_data_bytes) > 1048576
+            and on (instance)
+            max by (instance) (deriv(vlagent_remotewrite_pending_data_bytes[15m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Fila do vlagent {{ $labels.instance }} crescendo ({{ $value | humanize1024 }}B pendentes)"
+            description: "O vlagent nao esta conseguindo entregar ao vlsingle. Confira VictoriaLogsNoIngestion e o log do vlagent."
+
+        - alert: VlagentDroppingLogs
+          expr: max by (instance) (increase(vlagent_remotewrite_packets_dropped_total[15m])) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "vlagent {{ $labels.instance }} descartando logs"
+            description: "A fila encheu ou o destino recusou: houve perda de log."
+
+    # storageReserved dos discos Longhorn vive em nodes.longhorn.io, que o
+    # longhorn-manager cria e possui; o git so controla o default de disco
+    # NOVO (storageReservedPercentageForDefaultDisk: 10 em values/longhorn.yaml).
+    # Esta regra e a guarda de que o valor vivo continua igual ao declarado.
+    # Ver o comentario em values/longhorn.yaml para o porque.
+    - name: cluster-health.longhorn-disks
+      interval: 5m
+      rules:
+        - alert: LonghornDiskReservationDrift
+          expr: |
+            abs(
+              max by (node, disk) (longhorn_disk_reservation_bytes)
+              / max by (node, disk) (longhorn_disk_capacity_bytes)
+              - 0.10
+            ) > 0.01
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "storageReserved do disco {{ $labels.disk }} ({{ $labels.node }}) diverge dos 10% declarados no git"
+            description: "Valor declarado: storageReservedPercentageForDefaultDisk=10 em values/longhorn.yaml. Reaplicar 10% no nodes.longhorn.io (procedimento no comentario do values) ou mudar o git primeiro."
 
     - name: cluster-health.certificates
       interval: 5m
