@@ -51,17 +51,103 @@ tests:
               summary: "Pod ai-memory/ai-memory-0 em Pending ha mais de 15 min"
               description: "Provavel Unschedulable (CPU/memoria/afinidade) ou PVC sem bind. Veja os eventos do pod."
 
+  # O motivo alterna ImagePullBackOff <-> ErrImagePull (o KSM so publica o
+  # atual). Reproduz o teste real de 14/12, em que a primeira versao da regra
+  # ficou em pending para sempre. Tem de disparar aos 20 min mesmo assim.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_waiting_reason{namespace="default",pod="atlas-alert-pipeline-test",container="c",reason="ImagePullBackOff"}'
+        values: "1 1 1 stale 1 1 1 1 stale 1 1 1 1 1 stale 1 1 1 1 1 1 stale 1 1 1 1 1 1 1"
+      - series: 'kube_pod_container_status_waiting_reason{namespace="default",pod="atlas-alert-pipeline-test",container="c",reason="ErrImagePull"}'
+        values: "_ _ _ 1 stale _ _ _ 1 stale _ _ _ _ 1 stale _ _ _ _ _ 1 stale _ _ _ _ _ _"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PodStuckWaiting
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PodStuckWaiting
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: default
+              pod: atlas-alert-pipeline-test
+              container: c
+              reason: ImagePullBackOff
+            exp_annotations:
+              summary: "Pod default/atlas-alert-pipeline-test preso em ImagePullBackOff ha mais de 15 min"
+              description: "Container c nao sai de ImagePullBackOff. Comece por: kubectl -n default describe pod atlas-alert-pipeline-test (eventos de FailedMount/FailedAttachVolume/ErrImagePull)."
+
+  # Contador alto e parado (restarts antigos) nao e loop; 3 restarts em 30 min e.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="kube-system",pod="coredns-x",container="coredns"}'
+        values: "38x30"
+      - series: 'kube_pod_container_status_restarts_total{namespace="ai-memory",pod="ai-memory-0",container="app"}'
+        values: "0 0 1 1 2 2 3 3 3 3 3 3 3 3 3"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: ContainerRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: ai-memory
+              pod: ai-memory-0
+              container: app
+            exp_annotations:
+              summary: "ai-memory/ai-memory-0 (app) reiniciou 3x em 30 min"
+              description: "Restarts em sequencia. Confira OOMKilled/liveness: kubectl -n ai-memory describe pod ai-memory-0"
+
+  # Longhorn publica state-set (uma serie por estado, 1 no atual).
+  - interval: 1m
+    input_series:
+      - series: 'longhorn_volume_state{volume="pvc-21a6",pvc="vmsingle-vmks",pvc_namespace="monitoring",state="attached"}'
+        values: "1x30"
+      - series: 'longhorn_volume_state{volume="pvc-21a6",pvc="vmsingle-vmks",pvc_namespace="monitoring",state="detached"}'
+        values: "0x30"
+      - series: 'longhorn_volume_robustness{volume="pvc-21a6",pvc="vmsingle-vmks",pvc_namespace="monitoring",robustness="healthy"}'
+        values: "1x30"
+      - series: 'longhorn_volume_robustness{volume="pvc-21a6",pvc="vmsingle-vmks",pvc_namespace="monitoring",robustness="degraded"}'
+        values: "0x30"
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="monitoring",pod="vmsingle-0",persistentvolumeclaim="vmsingle-vmks",volume="data"}'
+        values: "1x30"
+      - series: 'kube_pod_status_phase{namespace="monitoring",pod="vmsingle-0",phase="Running"}'
+        values: "1x30"
+      - series: 'longhorn_volume_robustness{volume="pvc-aaaa",pvc="x",pvc_namespace="y",robustness="faulted"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LonghornVolumeNotAttachedWhileInUse
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LonghornVolumeDegraded
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LonghornVolumeFaulted
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              volume: pvc-aaaa
+              pvc: x
+              pvc_namespace: y
+            exp_annotations:
+              summary: "Volume Longhorn pvc-aaaa (y/x) FAULTED"
+              description: "Nenhuma replica saudavel: o workload esta sem disco. Ver runbook de Longhorn antes de qualquer salvage."
+
   # Volume detached com pod vivo usando o PVC: alerta. Sem pod: silencio.
   - interval: 1m
     input_series:
-      - series: 'longhorn_volume_state{volume="pvc-9cc4",pvc="vlsingle-vmks",pvc_namespace="monitoring",node="vm-regulus-vnic"}'
-        values: "3x30"
+      - series: 'longhorn_volume_state{volume="pvc-9cc4",pvc="vlsingle-vmks",pvc_namespace="monitoring",node="vm-regulus-vnic",state="attached"}'
+        values: "0x30"
+      - series: 'longhorn_volume_state{volume="pvc-9cc4",pvc="vlsingle-vmks",pvc_namespace="monitoring",node="vm-regulus-vnic",state="detached"}'
+        values: "1x30"
       - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="monitoring",pod="vlsingle-vmks-0",persistentvolumeclaim="vlsingle-vmks",volume="data"}'
         values: "1x30"
       - series: 'kube_pod_status_phase{namespace="monitoring",pod="vlsingle-vmks-0",phase="Pending"}'
         values: "1x30"
-      - series: 'longhorn_volume_state{volume="pvc-e8bc",pvc="minecraft-data",pvc_namespace="minecraft",node="danebola-vnic"}'
-        values: "3x30"
+      - series: 'longhorn_volume_state{volume="pvc-e8bc",pvc="minecraft-data",pvc_namespace="minecraft",node="danebola-vnic",state="attached"}'
+        values: "0x30"
+      - series: 'longhorn_volume_state{volume="pvc-e8bc",pvc="minecraft-data",pvc_namespace="minecraft",node="danebola-vnic",state="detached"}'
+        values: "1x30"
     alert_rule_test:
       - eval_time: 20m
         alertname: LonghornVolumeNotAttachedWhileInUse
