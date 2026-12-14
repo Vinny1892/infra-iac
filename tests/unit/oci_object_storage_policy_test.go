@@ -11,6 +11,7 @@ package unit
 // ou se uma segunda chave estatica aparecer no repo.
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -633,20 +634,78 @@ func TestOCIS3ProbeCleansAllVersions(t *testing.T) {
 
 // Comportamento: se o teste S3-compat falhar no meio, o trap de EXIT ainda
 // apaga a versao e o delete marker do objeto de verificacao, por version-id.
+// "array" e a forma real do OCI CLI 3.x ({"data":[...]} com versoes,
+// {"prefixes":[]} sem); "items" e a forma paginada antiga.
 func TestOCIS3ProbeFailureStillDeletesVersions(t *testing.T) {
 	t.Parallel()
-	root := repoRoot(t)
-	deleted := filepath.Join(t.TempDir(), "deleted")
+	for _, shape := range []string{"array", "items"} {
+		shape := shape
+		t.Run(shape, func(t *testing.T) {
+			t.Parallel()
+			out, deleted, err := runS3Probe(t, shape, "head-object", 0)
+			require.Error(t, err, "falha no HEAD do objeto precisa abortar: %s", out)
+			body, readErr := os.ReadFile(deleted)
+			require.NoError(t, readErr, "trap nao apagou nenhuma versao: %s", out)
+			assert.Equal(t, "v-data\nv-marker\n", string(body), "trap precisa apagar versao e delete marker")
+			assert.NotContains(t, out, "Falha ao limpar", "cleanup precisa reconhecer a lista vazia depois de apagar")
+		})
+	}
+}
+
+// Comportamento: CSK recem-criada responde 403 por alguns minutos. O HEAD do
+// bucket repete ate propagar; esgotadas as tentativas, aborta sem PUT.
+func TestOCIS3ProbeWaitsForCSKPropagation(t *testing.T) {
+	t.Parallel()
+
+	out, _, err := runS3Probe(t, "array", "", 2)
+	require.NoError(t, err, "CSK que propaga na 3a tentativa precisa passar: %s", out)
+	assert.Contains(t, out, "propagacao do IAM, tentativa 2/3")
+
+	out, _, err = runS3Probe(t, "array", "", 3)
+	require.Error(t, err, "CSK que nunca propaga precisa abortar: %s", out)
+	assert.Contains(t, out, "CSK S3-compat nao consegue ler o bucket")
+	assert.NotContains(t, out, "PUT_CALLED", "sem acesso de leitura nao pode haver PUT")
+}
+
+func TestOCIS3ProbeBodyIsRegularFile(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
+	require.NoError(t, err)
+	assert.NotContains(t, string(script), "--body /dev/null", `aws CLI recusa /dev/null: "Blob values must be a path to a file"`)
+
+	out, _, err := runS3Probe(t, "array", "", 0)
+	require.NoError(t, err, "probe completo precisa passar: %s", out)
+	assert.Contains(t, out, "PUT_CALLED body=regular")
+}
+
+// runS3Probe executa verify_item_and_s3 com aws/oci_cli simulados. failOp faz
+// essa operacao s3api falhar; headFailures faz o head-bucket responder 403 as
+// N primeiras vezes (de 3 tentativas, sem sleep).
+func runS3Probe(t *testing.T, shape, failOp string, headFailures int) (string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	deleted := filepath.Join(dir, "deleted")
 	cmd := exec.Command("bash", "-c", `
 set -euo pipefail
-export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
+export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1 S3_PROPAGATION_ATTEMPTS=3 S3_PROPAGATION_SLEEP=0
 source "$1"
-DELETED="$2"
+DELETED="$2"; SHAPE="$3"; FAIL_OP="$4"; HEAD_FAILURES="$5"; HEADS="$6/heads"; CALLS="$6/calls"
 item_json() { printf '%s' '{"fields":[{"label":"username","value":"k1"},{"label":"password","value":"s"},{"label":"AWS_ENDPOINTS","value":"https://ns.compat.objectstorage.us-ashburn-1.oraclecloud.com"},{"label":"VIRTUAL_HOSTED_STYLE","value":"false"},{"label":"AWS_REGION","value":"us-ashburn-1"}]}'; }
 item_field_count() { echo 5; }
 aws() {
+  if [[ -n "$FAIL_OP" && "$*" == *"$FAIL_OP"* ]]; then return 1; fi
   case "$*" in
-    *head-object*) return 1 ;;
+    *head-bucket*)
+      echo x >>"$HEADS"
+      [[ "$(wc -l <"$HEADS")" -gt "$HEAD_FAILURES" ]] ;;
+    *put-object*)
+      local arg prev="" kind=missing
+      for arg in "$@"; do
+        if [[ "$prev" == "--body" ]]; then [[ -f "$arg" ]] && kind=regular || kind=special; fi
+        prev="$arg"
+      done
+      echo "PUT_CALLED body=$kind" >>"$CALLS"
+      [[ "$kind" == regular ]] ;;
     *) return 0 ;;
   esac
 }
@@ -655,7 +714,9 @@ oci_cli() {
     *"customer-secret-key list"*) printf '%s' '{"data":[{"id":"k1","lifecycle-state":"ACTIVE"}]}' ;;
     *list-object-versions*)
       if [[ -s "$DELETED" ]]; then
-        printf '%s' '{"data":{"items":[]}}'
+        [[ "$SHAPE" == array ]] && printf '%s' '{"prefixes":[]}' || printf '%s' '{"data":{"items":[]}}'
+      elif [[ "$SHAPE" == array ]]; then
+        jq -n --arg p "$ACTIVE_PROBE" '{data:[{name:$p,"version-id":"v-data"},{name:$p,"version-id":"v-marker","is-delete-marker":true}]}'
       else
         jq -n --arg p "$ACTIVE_PROBE" '{data:{items:[{name:$p,"version-id":"v-data"},{name:$p,"version-id":"v-marker","is-delete-marker":true}]}}'
       fi ;;
@@ -669,12 +730,10 @@ oci_cli() {
   esac
 }
 verify_item_and_s3 user https://ns.compat.objectstorage.us-ashburn-1.oraclecloud.com ns
-`, "bash", filepath.Join(root, ownerApplyScript), deleted)
+`, "bash", filepath.Join(repoRoot(t), ownerApplyScript), deleted, shape, failOp, fmt.Sprint(headFailures), dir)
 	out, err := cmd.CombinedOutput()
-	require.Error(t, err, "falha no HEAD do objeto precisa abortar: %s", out)
-	body, readErr := os.ReadFile(deleted)
-	require.NoError(t, readErr, "trap nao apagou nenhuma versao: %s", out)
-	assert.Equal(t, "v-data\nv-marker\n", string(body), "trap precisa apagar versao e delete marker")
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	return string(out) + string(calls), deleted, err
 }
 
 // Protecao dos buckets: versioning onde ha overwrite/delete, retention sem

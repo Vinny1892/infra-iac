@@ -81,6 +81,8 @@ parse_args() {
 }
 
 WORK_DIR="$(mktemp -d)"
+S3_PROPAGATION_ATTEMPTS="${S3_PROPAGATION_ATTEMPTS:-24}"
+S3_PROPAGATION_SLEEP="${S3_PROPAGATION_SLEEP:-15}"
 ACTIVE_PROBE=""
 ACTIVE_PROBE_NS=""
 
@@ -393,6 +395,11 @@ verify_lifecycle_names() {
   [[ "$actual" == "$expected" ]] || die "lifecycle de $bucket diverge do codigo"
 }
 
+# `os object list-object-versions` devolve {"data":[...]} quando ha versoes e
+# {"prefixes":[]} (sem "data") quando nao ha. Ler `.data.items` quebrava o
+# cleanup justamente quando existia objeto de verificacao para apagar.
+OBJECT_VERSIONS_DEF='def versions: (.data // []) | if type == "array" then . else (.items // []) end; '
+
 cleanup_s3_probe_versions() {
   local ns="$1" probe="$2" versions name version_id
   versions="$(oci_cli os object list-object-versions --namespace-name "$ns" \
@@ -402,11 +409,11 @@ cleanup_s3_probe_versions() {
     [[ -n "$name" && -n "$version_id" ]] || continue
     oci_cli os object delete --namespace-name "$ns" --bucket-name lab-longhorn-backup \
       --object-name "$name" --version-id "$version_id" --force >/dev/null 2>&1 || return 1
-  done < <(jq -r --arg probe "$probe" '.data.items[]? | select(.name == $probe) | [.name, ."version-id"] | @tsv' <<<"$versions")
+  done < <(jq -r --arg probe "$probe" "$OBJECT_VERSIONS_DEF"' versions[] | select(.name == $probe) | [.name, ."version-id"] | @tsv' <<<"$versions")
 
   oci_cli os object list-object-versions --namespace-name "$ns" \
     --bucket-name lab-longhorn-backup --prefix "$probe" --all 2>/dev/null \
-    | jq -e --arg probe "$probe" '[.data.items[]? | select(.name == $probe)] | length == 0' >/dev/null
+    | jq -e --arg probe "$probe" "$OBJECT_VERSIONS_DEF"'[versions[] | select(.name == $probe)] | length == 0' >/dev/null
 }
 
 verify_item_and_s3() {
@@ -429,12 +436,25 @@ verify_item_and_s3() {
   probe="__iam-verification/$(date -u +%Y%m%dT%H%M%SZ)-$$"
   ACTIVE_PROBE="$probe"
   ACTIVE_PROBE_NS="$ns"
-  AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
-    AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api head-bucket \
-    --bucket lab-longhorn-backup >/dev/null 2>&1 || die "CSK S3-compat nao consegue ler o bucket"
+  # CSK recem-criada leva minutos para valer no endpoint S3-compat: em
+  # 14/12/2026 respondeu 403 por ~4 min com usuario, grupo e policy ja corretos.
+  # Repete so o HEAD (leitura); PUT/GET/DELETE abaixo continuam sem retry.
+  local attempt
+  for attempt in $(seq 1 "$S3_PROPAGATION_ATTEMPTS"); do
+    if AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
+      AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api head-bucket \
+      --bucket lab-longhorn-backup >/dev/null 2>&1; then
+      break
+    fi
+    [[ "$attempt" -lt "$S3_PROPAGATION_ATTEMPTS" ]] || die "CSK S3-compat nao consegue ler o bucket"
+    log "CSK ainda sem acesso ao bucket (propagacao do IAM, tentativa $attempt/$S3_PROPAGATION_ATTEMPTS)"
+    sleep "$S3_PROPAGATION_SLEEP"
+  done
+  # O aws CLI recusa /dev/null como corpo ("Blob values must be a path to a file").
+  : >"$WORK_DIR/empty-probe"
   AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
     AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api put-object \
-    --bucket lab-longhorn-backup --key "$probe" --body /dev/null >/dev/null 2>&1 \
+    --bucket lab-longhorn-backup --key "$probe" --body "$WORK_DIR/empty-probe" >/dev/null 2>&1 \
     || die "CSK S3-compat nao consegue gravar objeto"
   AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
     AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api head-object \
