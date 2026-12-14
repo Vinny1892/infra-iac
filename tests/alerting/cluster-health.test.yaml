@@ -112,6 +112,14 @@ tests:
         values: "1x30"
       - series: 'kube_pod_status_phase{namespace="monitoring",pod="vmsingle-0",phase="Running"}'
         values: "1x30"
+      - series: 'kube_persistentvolumeclaim_info{namespace="monitoring",persistentvolumeclaim="vmsingle-vmks",volumename="pvc-21a6"}'
+        values: "1x30"
+      # Volume restaurado de backup herda pvc=vmsingle-vmks e fica detached:
+      # nao e o volume ligado ao PVC, nao pode alertar (falso positivo de 14/12).
+      - series: 'longhorn_volume_state{volume="restore-canary-x",pvc="vmsingle-vmks",pvc_namespace="monitoring",state="attached"}'
+        values: "0x30"
+      - series: 'longhorn_volume_state{volume="restore-canary-x",pvc="vmsingle-vmks",pvc_namespace="monitoring",state="detached"}'
+        values: "1x30"
       - series: 'longhorn_volume_robustness{volume="pvc-aaaa",pvc="x",pvc_namespace="y",robustness="faulted"}'
         values: "1x30"
     alert_rule_test:
@@ -143,6 +151,10 @@ tests:
       - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="monitoring",pod="vlsingle-vmks-0",persistentvolumeclaim="vlsingle-vmks",volume="data"}'
         values: "1x30"
       - series: 'kube_pod_status_phase{namespace="monitoring",pod="vlsingle-vmks-0",phase="Pending"}'
+        values: "1x30"
+      - series: 'kube_persistentvolumeclaim_info{namespace="monitoring",persistentvolumeclaim="vlsingle-vmks",volumename="pvc-9cc4"}'
+        values: "1x30"
+      - series: 'kube_persistentvolumeclaim_info{namespace="minecraft",persistentvolumeclaim="minecraft-data",volumename="pvc-e8bc"}'
         values: "1x30"
       - series: 'longhorn_volume_state{volume="pvc-e8bc",pvc="minecraft-data",pvc_namespace="minecraft",node="danebola-vnic",state="attached"}'
         values: "0x30"

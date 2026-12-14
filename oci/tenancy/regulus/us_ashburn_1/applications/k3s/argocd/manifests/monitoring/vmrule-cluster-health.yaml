@@ -201,20 +201,23 @@ spec:
 
         # "Deveria estar attached" = existe pod vivo (Pending/Running) usando o
         # PVC. O Minecraft pausado (replicas=0) nao tem pod, entao nao alerta.
+        # O casamento e pelo volume LIGADO ao PVC (kube_persistentvolumeclaim_info
+        # volumename), nao pelo label pvc do Longhorn: volumes restaurados de
+        # backup (restore-canary-*) herdam pvc=<original> e ficam detached de
+        # proposito, o que gerou falso positivo em 14/12 as 07:54.
         - alert: LonghornVolumeNotAttachedWhileInUse
           expr: |
             max by (volume, pvc, pvc_namespace) (longhorn_volume_state{state="attached"}) == 0
-            and on (pvc_namespace, pvc)
+            and on (volume)
             label_replace(
-              label_replace(
-                max by (namespace, persistentvolumeclaim) (
-                  kube_pod_spec_volumes_persistentvolumeclaims_info
-                  * on (namespace, pod) group_left ()
-                  max by (namespace, pod) (kube_pod_status_phase{phase=~"Pending|Running"} == 1)
-                ),
-                "pvc_namespace", "$1", "namespace", "(.*)"
+              max by (namespace, persistentvolumeclaim, volumename) (kube_persistentvolumeclaim_info)
+              and on (namespace, persistentvolumeclaim)
+              max by (namespace, persistentvolumeclaim) (
+                kube_pod_spec_volumes_persistentvolumeclaims_info
+                * on (namespace, pod) group_left ()
+                max by (namespace, pod) (kube_pod_status_phase{phase=~"Pending|Running"} == 1)
               ),
-              "pvc", "$1", "persistentvolumeclaim", "(.*)"
+              "volume", "$1", "volumename", "(.*)"
             )
           for: 15m
           labels:
