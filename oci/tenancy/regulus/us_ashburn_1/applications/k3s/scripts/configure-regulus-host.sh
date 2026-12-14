@@ -217,6 +217,40 @@ configure_node_exporter_input() {
   echo "  INPUT: 9100/tcp aceito de ${sources[*]} antes do REJECT da OCI (posicao $reject_pos)."
 }
 
+configure_metallb_memberlist_input() {
+  # Os speakers do MetalLB (hostNetwork) formam o cluster memberlist em
+  # <IP do node>:7946 tcp+udp. Com o REJECT da imagem OCI no fim do INPUT, o
+  # join cross-node toma "no route to host" e cada speaker se ve sozinho:
+  # split-brain no layer2. Os dois passam a se achar donos do IP do traefik e
+  # brigam pelo ServiceL2Status (DELETE+POST+PATCH em loop, ate ~430
+  # escritas/s no apiserver). Em 14/12/2026 isso respondia por ~96% das
+  # escritas do cluster e era a causa do Slow SQL/compactacao lenta do kine
+  # (SQLite) na regulus.
+  #
+  # Origem SO da VCN (10.20.0.0/16): os speakers usam o IP do host. Mesma
+  # posicao da regra do 9100: logo antes do REJECT da OCI.
+  local comment="metallb-memberlist-7946-before-oci-reject" proto reject_pos
+  local src="10.20.0.0/16"
+
+  for proto in tcp udp; do
+    while iptables -D INPUT -s "$src" -p "$proto" -m "$proto" --dport 7946 -m comment --comment "$comment" -j ACCEPT 2>/dev/null; do :; done
+  done
+
+  reject_pos=$(iptables -L INPUT -n --line-numbers | awk '$2=="REJECT" && /icmp-host-prohibited/ {print $1; exit}')
+  if [ -z "$reject_pos" ]; then
+    echo "  INPUT sem o REJECT da imagem OCI; 7946 ja alcancavel."
+    netfilter-persistent save >/dev/null
+    return 0
+  fi
+
+  for proto in tcp udp; do
+    iptables -I INPUT "$reject_pos" -s "$src" -p "$proto" -m "$proto" --dport 7946 -m comment --comment "$comment" -j ACCEPT
+  done
+
+  netfilter-persistent save >/dev/null
+  echo "  INPUT: 7946/tcp+udp (memberlist MetalLB) aceito de $src antes do REJECT da OCI (posicao $reject_pos)."
+}
+
 wait_for_device() {
   for attempt in $(seq 1 60); do
     if [ -b "$DEVICE" ]; then
@@ -343,6 +377,7 @@ configure_application_firewall
 configure_multipath
 configure_pod_forward
 configure_node_exporter_input
+configure_metallb_memberlist_input
 configure_longhorn_volume
 
 findmnt "$LONGHORN_DIR"
