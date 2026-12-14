@@ -117,6 +117,12 @@ provision_vm() {
   cd "$OCI_UNIT_DIR/network/reserved_ip"
   tg_init
   terragrunt apply --auto-approve
+  # As portas publicas da vm-regulus (80/443 so da Cloudflare, Minecraft,
+  # TeamSpeak, honeypot) vivem num NSG anexado so a VNIC dela; a security list
+  # da subnet libera apenas a VCN. Sem o NSG a VM nasce sem ingress publico.
+  cd "$OCI_UNIT_DIR/network/nsg"
+  tg_init
+  terragrunt apply --auto-approve
 
   # vm-regulus: o user_data instala o k3s server sozinho.
   echo "==> Provisionando vm-regulus (control plane)..."

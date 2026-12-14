@@ -18,6 +18,8 @@ metadata:
   namespace: ai-memory
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
+    # Rate limit por IP de cliente; ver middleware-rate-limit.yaml.
+    traefik.ingress.kubernetes.io/router.middlewares: ai-memory-rate-limit@kubernetescrd
 spec:
   ingressClassName: traefik
   tls:

@@ -72,6 +72,12 @@ variable "ssh_port" {
   default     = 22
 }
 
+variable "nsg_ids" {
+  description = "OCIDs de Network Security Groups anexados a VNIC primaria. Atualizavel in-place (nao recria a instancia)."
+  type        = list(string)
+  default     = []
+}
+
 variable "assign_public_ip" {
   description = "Define se a VNIC primária recebe IP público efêmero. Ignorado quando reserved_public_ip_id está definido."
   type        = bool

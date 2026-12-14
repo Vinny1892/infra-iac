@@ -48,6 +48,17 @@ dependency "reserved_ip" {
   mock_outputs_allowed_terraform_commands = ["validate", "plan", "init", "output", "destroy"]
 }
 
+# 80/443 publicos do nginx (mercurio.vinny.dev.br, DNS-only). A security list da
+# subnet so libera a VCN; ver network/nsg.
+dependency "nsg" {
+  config_path = "../../../network/nsg"
+
+  mock_outputs = {
+    nsg_ids = { "mercurio-public" = "ocid1.networksecuritygroup.mock" }
+  }
+  mock_outputs_allowed_terraform_commands = ["validate", "plan"]
+}
+
 terraform {
   source = "../../../../../../../atoms/oci/compute/instance"
 }
@@ -88,6 +99,8 @@ inputs = {
 
   reserved_public_ip_id      = dependency.reserved_ip.outputs.public_ip_id
   reserved_public_ip_address = dependency.reserved_ip.outputs.public_ip_address
+
+  nsg_ids = [dependency.nsg.outputs.nsg_ids["mercurio-public"]]
 
   # O user_data prepara a VM e PARA AI: abre o firewall e cria o diretorio de
   # dados. Ele nao instala runtime nem sobe aplicacao, de proposito.

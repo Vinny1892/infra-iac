@@ -192,6 +192,9 @@ grafana:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
       external-dns.alpha.kubernetes.io/hostname: grafana-k3s.vinny.dev.br
+      # Rate limit por IP de cliente; o Middleware vive em
+      # manifests/monitoring/middleware-rate-limit.yaml (app monitoring-config).
+      traefik.ingress.kubernetes.io/router.middlewares: monitoring-rate-limit@kubernetescrd
     hosts:
       - grafana-k3s.vinny.dev.br
     tls:
