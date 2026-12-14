@@ -12,7 +12,7 @@ generate "provider" {
   if_exists = "overwrite_terragrunt"
   contents  = <<EOF
 terraform {
-  required_version = ">= v1.9.2"
+  required_version = ">= 1.14.9"
   required_providers {
     aws = {
       source  = "hashicorp/aws"

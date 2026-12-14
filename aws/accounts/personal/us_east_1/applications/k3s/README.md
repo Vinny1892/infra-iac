@@ -71,7 +71,7 @@ Security Groups, IRSA roles      Namespaces + Secrets             aws-lb-control
 
 | Ferramenta   | Versao minima | Instalacao                                     |
 |--------------|---------------|-------------------------------------------------|
-| Terraform    | >= 1.9.2      | https://developer.hashicorp.com/terraform       |
+| Terraform    | >= 1.14.9     | https://developer.hashicorp.com/terraform       |
 | Terragrunt   | >= 0.55       | https://terragrunt.gruntwork.io                 |
 | AWS CLI      | v2            | https://docs.aws.amazon.com/cli/latest/userguide |
 | kubectl      | >= 1.28       | https://kubernetes.io/docs/tasks/tools           |
@@ -778,7 +778,7 @@ Para mais detalhes sobre a infraestrutura de testes, fixtures e como criar novos
 
 | Componente       | Versao          | Nota                         |
 |------------------|-----------------|------------------------------|
-| Terraform        | >= 1.9.2        | Requerido                    |
+| Terraform        | >= 1.14.9       | Requerido                    |
 | AWS Provider     | ~> 5.0          | hashicorp/aws                |
 | TLS Provider     | ~> 4.0          | hashicorp/tls                |
 | Helm Provider    | ~> 2.15         | hashicorp/helm               |

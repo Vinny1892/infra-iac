@@ -9,12 +9,12 @@ The project follows a "Molecular" architecture pattern (inspired by Atomic Desig
 - **Organisms**: Complex, high-level assemblies (e.g., a complete K3s cluster or an ECS application environment).
 
 ### Main Technologies
-- **IaC**: Terragrunt, Terraform (>= 1.9.2)
+- **IaC**: Terragrunt, Terraform (>= 1.14.9)
 - **Cloud Providers**: AWS (~> 5.0), GCP, OCI (~> 6.0), Cloudflare
 - **Orchestration**: ECS, EKS, K3s (Lightweight Kubernetes)
 - **GitOps**: ArgoCD (for K3s workloads)
 - **Configuration Management**: Ansible (for EC2 instances, via `minecraft-ansible` submodule)
-- **State Management**: AWS S3 (backend) with DynamoDB (locking)
+- **State Management**: OCI Object Storage (`oci` backend with native locking)
 - **Testing**: Terratest (Go v0.46.16) for unit testing with mock providers.
 
 ---
@@ -23,7 +23,7 @@ The project follows a "Molecular" architecture pattern (inspired by Atomic Desig
 
 ```text
 .
-├── root.hcl                # Global Terragrunt configuration (S3 backend, state locking)
+├── root.hcl                # Global Terragrunt configuration (OCI backend, native lock)
 ├── atoms/                  # Reusable low-level Terraform modules (AWS, GCP, OCI, Cloudflare)
 ├── molecules/              # Intermediate-level Terraform modules (compositions)
 ├── organisms/              # High-level Terraform modules (complex application stacks)
@@ -128,10 +128,10 @@ make test     # Run molecule tests
 - **Organisms**: `k3s/cluster`.
 
 ### 3. State & Backend
-- State is stored in S3: `infra-terraform-state-seila`.
-- Locking is managed by DynamoDB: `infra-terraform-lock-table`.
-- Region: `us-east-1`, Profile: `personal`.
-- State keys are auto-generated from the directory path.
+- State is stored in OCI Object Storage bucket `lab-tfstate` in `us-ashburn-1`.
+- The native `oci` backend provides conditional-write locking.
+- Mercurio uses instance-principal authentication without a user key.
+- State keys keep their directory paths and legacy overrides.
 
 ### 4. Credentials & Environment
 Before running commands, export the required environment variables:

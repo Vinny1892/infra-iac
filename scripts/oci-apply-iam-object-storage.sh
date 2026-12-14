@@ -142,9 +142,10 @@ precheck() {
     in_p && $1 ~ /^user[ ]*=?/ {sub(/^[^=]*=[ ]*/, ""); print; exit}' "$OCI_CONFIG_FILE")"
   [[ -n "$OWNER_USER_ID" ]] || die "nao achei 'user=' no profile $OCI_CLI_PROFILE de $OCI_CONFIG_FILE"
 
-  # O state ainda vive no S3 (ate o card S): o profile AWS precisa responder.
+  # O state ja vive no backend `oci` (lab-tfstate). O profile AWS segue
+  # necessario so para a checagem da chave legada abaixo, ate o card D.
   AWS_PROFILE="$AWS_STATE_PROFILE" aws sts get-caller-identity >/dev/null 2>&1 \
-    || die "profile AWS '$AWS_STATE_PROFILE' (backend do state) nao autentica"
+    || die "profile AWS '$AWS_STATE_PROFILE' (checagem da chave legada) nao autentica"
   export AWS_PROFILE="$AWS_STATE_PROFILE"
 
   # A chave AWS legada precisa continuar ativa: o Longhorn e o backup do
