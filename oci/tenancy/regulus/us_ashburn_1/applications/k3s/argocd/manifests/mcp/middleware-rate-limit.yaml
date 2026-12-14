@@ -29,13 +29,11 @@ spec:
         # pega o IP mais à direita do X-Forwarded-For, que é o que a Cloudflare
         # preenche com o cliente real.
         #
-        # RESSALVA QUE VOCÊ PRECISA SABER: header é falsificável. Como o origin
-        # aceita 80/443 de 0.0.0.0/0, dá para ignorar a Cloudflare, bater direto
-        # no IP reservado e mandar um X-Forwarded-For diferente a cada
-        # requisição — e aí este limite não segura nada.
-        #
-        # O conserto de verdade não é aqui: é restringir 80/443 na security list
-        # às faixas da Cloudflare. Isso fecha o bypass e faz o header voltar a
-        # ser confiável. Enquanto não for feito, trate este rate limit como
-        # proteção contra varredura burra, não contra alvo dirigido.
+        # Header é falsificável, e o que o torna confiável aqui são duas coisas
+        # juntas: o Traefik só preserva X-Forwarded-* vindo das faixas da
+        # Cloudflare (forwardedHeaders.trustedIPs em values/traefik.yaml) e a
+        # 80/443 da vm-regulus só aceita conexão dessas faixas (NSG
+        # regulus-public, unit network/nsg). Se alguma das duas abrir para
+        # 0.0.0.0/0, volta o bypass: bater direto no origin com um
+        # X-Forwarded-For novo a cada requisição, e este limite não segura nada.
         depth: 1
