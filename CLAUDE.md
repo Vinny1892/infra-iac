@@ -402,7 +402,6 @@ funcionar. Corrigido no cofre em 05/09/2026 (419 bytes; o 1Password preserva o
 `\n` final, não apara). Ao criar ou consumir chave privada num campo desses,
 valide com `ssh-keygen -lf` antes de confiar.
 
-Warning: Permanently added '[127.0.0.1]:22622' (ED25519) to the list of known hosts.
 ### Caminho de administração: SSH e API do k3s só pela VCN
 
 **A security list não abre SSH (62222) nem a API do k3s (6443) para a internet.** `ssh_allowed_cidr` da unit `network/vcn` é o CIDR da VCN, e a 6443 não tem regra pública: as duas só respondem pela regra `10.20.0.0/16`. Pelo IP público, SSH e `kubectl` dão **timeout** (não "connection refused") — sintoma de security list, não de sshd parado.
@@ -416,15 +415,23 @@ Os dois caminhos de administração:
 BASTION_ID=$(cd oci/tenancy/regulus/us_ashburn_1/network/bastion && terragrunt output -raw bastion_id)
 ALVO=$(cd oci/tenancy/regulus/us_ashburn_1/applications/compute/vm && terragrunt output -raw instance_private_ip)
 ssh-keygen -t ed25519 -N "" -f /tmp/bastion_sessao      # chave descartável da sessão (ed25519 ou RSA)
-oci bastion session create-port-forwarding --bastion-id "$BASTION_ID" \
-  --target-private-ip "$ALVO" --target-port 6443 \
-  --ssh-public-key-file /tmp/bastion_sessao.pub --session-ttl 10800
-# `oci bastion session get --session-id <id>` devolve em ssh-metadata o comando
-# do túnel; ele tem a forma:
-ssh -i /tmp/bastion_sessao -N -L 6443:"$ALVO":6443 -p 22 <session-ocid>@host.bastion.us-ashburn-1.oci.oraclecloud.com
-# Em outro terminal (SSH: mesma coisa com --target-port 62222, depois
-# `ssh -p 62222 ubuntu@127.0.0.1` com a chave do 1Password):
-REGULUS_SSH_HOST=127.0.0.1 K3S_API_SERVER=https://127.0.0.1:6443 bash get-kubeconfig.sh
+# DUAS sessões, uma por porta de destino (cada sessão encaminha uma só):
+for PORTA in 62222 6443; do
+  oci bastion session create-port-forwarding --bastion-id "$BASTION_ID" \
+    --target-private-ip "$ALVO" --target-port "$PORTA" \
+    --ssh-public-key-file /tmp/bastion_sessao.pub --session-ttl 10800 \
+    --wait-for-state SUCCEEDED --wait-for-state FAILED
+done
+# O id de cada sessão sai em .data.resources[].identifier do work request;
+# `oci bastion session get --session-id <id>` devolve o comando do túnel.
+# Abra os DOIS túneis ao mesmo tempo, cada um em seu terminal (ou com -f):
+ssh -i /tmp/bastion_sessao -o IdentitiesOnly=yes -N -L 62222:"$ALVO":62222 -p 22 <sessao-62222>@host.bastion.us-ashburn-1.oci.oraclecloud.com
+ssh -i /tmp/bastion_sessao -o IdentitiesOnly=yes -N -L 6443:"$ALVO":6443 -p 22 <sessao-6443>@host.bastion.us-ashburn-1.oci.oraclecloud.com
+# Com os dois de pé: o get-kubeconfig busca o arquivo pela 62222 local (SSH,
+# com a chave do mercurio — a vm-regulus não aceita a Pessoal) e valida com
+# kubectl pela 6443 local.
+K3S_USE_MERCURIO_KEY=true REGULUS_SSH_HOST=127.0.0.1 REGULUS_SSH_PORT=62222 \
+  K3S_API_SERVER=https://127.0.0.1:6443 bash get-kubeconfig.sh
 ```
 
 **Quem aplica a unit `network/bastion` é o operador**, com a chave de API dele: criar Bastion e sessão exige `manage bastion-family`, que o instance principal do mercurio não tem — e não deve ganhar só para isto.
