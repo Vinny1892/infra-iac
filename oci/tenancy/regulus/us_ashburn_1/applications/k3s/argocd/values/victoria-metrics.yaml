@@ -180,6 +180,10 @@ defaultRules:
       enabled: false
     kubernetes-system-controller-manager:
       enabled: false
+    # Recording rules do scheduler: sem scrape, ficam sem dado e o
+    # RecordingRulesNoData do vmalert dispara para sempre.
+    kube-scheduler.rules:
+      enabled: false
 
 vmagent:
   # Religado com o vmsingle (o remoteWrite e preenchido pelo chart).

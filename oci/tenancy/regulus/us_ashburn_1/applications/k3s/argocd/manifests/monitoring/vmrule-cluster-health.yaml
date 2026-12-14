@@ -23,14 +23,27 @@ spec:
       rules:
         # O caso do vlsingle: pod parado num estado de espera que nunca resolve
         # sozinho (volume que nao monta, imagem que nao baixa, secret ausente).
+        #
+        # O motivo de espera ALTERNA: ImagePullBackOff <-> ErrImagePull a cada
+        # tentativa, CreateContainerError <-> RunContainerError. O KSM so
+        # publica o motivo atual, entao a serie de cada motivo some por um
+        # scrape e o `for` recomeca do zero — observado no teste real de
+        # 14/12: o alerta ficou em pending para sempre. Por isso os motivos
+        # irmaos viram um so (label_replace) e max_over_time[5m] cobre o
+        # intervalo entre tentativas.
         - alert: PodStuckWaiting
           expr: |
             max by (namespace, pod, container, reason) (
-              kube_pod_container_status_waiting_reason{reason=~"ContainerCreating|PodInitializing|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|CreateContainerError|InvalidImageName|RunContainerError"} == 1
-            )
-            or
-            max by (namespace, pod, container, reason) (
-              kube_pod_init_container_status_waiting_reason{reason=~"ContainerCreating|PodInitializing|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|CreateContainerError|InvalidImageName|RunContainerError"} == 1
+              max_over_time(
+                label_replace(
+                  label_replace(
+                    kube_pod_container_status_waiting_reason{reason=~"ContainerCreating|PodInitializing|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|CreateContainerError|InvalidImageName|RunContainerError"} == 1
+                    or kube_pod_init_container_status_waiting_reason{reason=~"ContainerCreating|PodInitializing|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|CreateContainerError|InvalidImageName|RunContainerError"} == 1,
+                    "reason", "ImagePullBackOff", "reason", "ErrImagePull|ImagePullBackOff"
+                  ),
+                  "reason", "CreateContainerError", "reason", "CreateContainerError|RunContainerError"
+                )[5m:30s]
+              )
             )
           for: 15m
           labels:
@@ -70,10 +83,18 @@ spec:
 
         # Restart em loop sem chegar a CrashLoopBackOff (ex.: OOMKilled a cada
         # poucos minutos, liveness probe derrubando).
+        #
+        # changes_prometheus() e nao increase(): no VictoriaMetrics o
+        # increase() de uma serie que nasce dentro da janela conta o contador
+        # inteiro. Quando o vmsingle subiu, coredns/metrics-server com 30+
+        # restarts acumulados em 19 dias dispararam como "loop" sem nenhum
+        # restart recente. O changes() do MetricsQL tambem conta a aparicao da
+        # serie como mudanca; a variante _prometheus conta so as mudancas
+        # dentro da janela.
         - alert: ContainerRestartLoop
           expr: |
             max by (namespace, pod, container) (
-              increase(kube_pod_container_status_restarts_total[30m])
+              changes_prometheus(kube_pod_container_status_restarts_total[30m])
             ) >= 3
           for: 5m
           labels:
@@ -154,10 +175,14 @@ spec:
             summary: "VolumeAttachment {{ $labels.volumeattachment }} nao anexou no node {{ $labels.node }} ha 15 min"
             description: "O CSI ({{ $labels.attacher }}) nao conseguiu anexar o volume. kubectl describe volumeattachment {{ $labels.volumeattachment }}"
 
-        # Labels do longhorn-manager: volume, pvc, pvc_namespace, node.
-        # robustness: 0 unknown, 1 healthy, 2 degraded, 3 faulted.
+        # O Longhorn deste cluster publica volume_state/robustness como
+        # state-set: uma serie por valor possivel, com label state= ou
+        # robustness=, valendo 1 so no valor atual (conferido no /metrics em
+        # 14/12; a primeira versao destas regras supunha valor numerico e
+        # acusava todo volume saudavel). Labels uteis: volume, pvc,
+        # pvc_namespace, node.
         - alert: LonghornVolumeDegraded
-          expr: max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness == 2)
+          expr: max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness{robustness="degraded"} == 1)
           for: 15m
           labels:
             severity: warning
@@ -166,7 +191,7 @@ spec:
             description: "Rodando com menos replicas que o configurado. Se outra replica cair, o volume fica faulted."
 
         - alert: LonghornVolumeFaulted
-          expr: max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness == 3)
+          expr: max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness{robustness="faulted"} == 1)
           for: 2m
           labels:
             severity: critical
@@ -174,12 +199,11 @@ spec:
             summary: "Volume Longhorn {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}) FAULTED"
             description: "Nenhuma replica saudavel: o workload esta sem disco. Ver runbook de Longhorn antes de qualquer salvage."
 
-        # state: 1 creating, 2 attached, 3 detached, 4 attaching, 5 detaching.
         # "Deveria estar attached" = existe pod vivo (Pending/Running) usando o
         # PVC. O Minecraft pausado (replicas=0) nao tem pod, entao nao alerta.
         - alert: LonghornVolumeNotAttachedWhileInUse
           expr: |
-            max by (volume, pvc, pvc_namespace) (longhorn_volume_state != 2)
+            max by (volume, pvc, pvc_namespace) (longhorn_volume_state{state="attached"}) == 0
             and on (pvc_namespace, pvc)
             label_replace(
               label_replace(
