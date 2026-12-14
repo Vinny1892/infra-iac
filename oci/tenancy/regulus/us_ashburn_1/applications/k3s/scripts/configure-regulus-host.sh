@@ -178,6 +178,45 @@ configure_pod_forward() {
   echo "  FORWARD: trafego de pod para Service aceito antes do REJECT da OCI (posicao $accept_pos; kube-router em ${router_pos:-ausente})."
 }
 
+configure_node_exporter_input() {
+  # node-exporter (DaemonSet hostNetwork) escuta em *:9100 nos dois hosts, e o
+  # vmagent raspa de um pod que pode estar em qualquer node. O INPUT da imagem
+  # OCI termina em `REJECT --reject-with icmp-host-prohibited`: sem ACCEPT, o
+  # scrape cross-node toma "Host is unreachable". Foi o que deixou up=0 para
+  # regulus:9100 por 7 dias e o TargetDown ativo ate 14/12/2026 — a regra da
+  # porta so existia no cloud-init da danebola.
+  #
+  # Origem SO da VCN (10.20.0.0/16: pod em outro node chega mascarado com o IP
+  # do host) e do pod CIDR (10.42.0.0/16: pod no MESMO node chega com IP de
+  # pod pela cni0, sem masquerade). Nunca 0.0.0.0/0 — 9100 expoe inventario do
+  # host. A regra sem origem que o cloud-init da danebola cria
+  # (`-p tcp --dport 9100 -j ACCEPT`) e removida aqui, nos dois hosts.
+  #
+  # Entra logo antes do REJECT da OCI, nunca no topo: o KUBE-ROUTER-INPUT
+  # (posicao 1) continua aplicando NetworkPolicy antes.
+  local comment="node-exporter-9100-before-oci-reject" src reject_pos
+  local -a sources=(10.20.0.0/16 10.42.0.0/16)
+
+  while iptables -D INPUT -p tcp -m tcp --dport 9100 -j ACCEPT 2>/dev/null; do :; done
+  for src in "${sources[@]}"; do
+    while iptables -D INPUT -s "$src" -p tcp -m tcp --dport 9100 -m comment --comment "$comment" -j ACCEPT 2>/dev/null; do :; done
+  done
+
+  reject_pos=$(iptables -L INPUT -n --line-numbers | awk '$2=="REJECT" && /icmp-host-prohibited/ {print $1; exit}')
+  if [ -z "$reject_pos" ]; then
+    echo "  INPUT sem o REJECT da imagem OCI; 9100 ja alcancavel."
+    netfilter-persistent save >/dev/null
+    return 0
+  fi
+
+  for src in "${sources[@]}"; do
+    iptables -I INPUT "$reject_pos" -s "$src" -p tcp -m tcp --dport 9100 -m comment --comment "$comment" -j ACCEPT
+  done
+
+  netfilter-persistent save >/dev/null
+  echo "  INPUT: 9100/tcp aceito de ${sources[*]} antes do REJECT da OCI (posicao $reject_pos)."
+}
+
 wait_for_device() {
   for attempt in $(seq 1 60); do
     if [ -b "$DEVICE" ]; then
@@ -303,6 +342,7 @@ install_ssh_key
 configure_application_firewall
 configure_multipath
 configure_pod_forward
+configure_node_exporter_input
 configure_longhorn_volume
 
 findmnt "$LONGHORN_DIR"
