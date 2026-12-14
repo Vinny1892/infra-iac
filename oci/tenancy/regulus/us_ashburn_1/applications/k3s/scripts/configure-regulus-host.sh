@@ -116,6 +116,57 @@ CONF
   done
 }
 
+configure_pod_forward() {
+  # A imagem da OCI fecha o FORWARD com `REJECT --reject-with
+  # icmp-host-prohibited`, e esse REJECT fica ANTES do FLANNEL-FWD (que o k3s
+  # anexa com -A e e quem aceita o trafego de pod). Na pratica, pacote de pod
+  # so passa pelo FORWARD com a marca 0x20000 do kube-router — e o kube-router
+  # so marca pod que ele ja sincronizou. Durante ~0,3-1 s apos o pod subir,
+  # todo trafego ROTEADO dele (Service com endpoint em outro host, pod de outro
+  # node, internet) toma "no route to host". Em 14/12/2026 isso derrubava o
+  # RecurringJob do Longhorn na danebola: a 1a chamada a API (10.43.0.1 ->
+  # regulus:6443) falhava, o job saia com exit 0 e o backup sumia sem alarme.
+  #
+  # O ACCEPT entra logo antes do REJECT da Oracle, nunca no topo: o
+  # KUBE-ROUTER-FORWARD (posicao 1, reafirmada pelo kube-router a cada sync)
+  # continua avaliando e REJEITANDO o que a NetworkPolicy proibe antes de o
+  # pacote chegar aqui. So pacotes de pod que vem da bridge local (cni0) ou do
+  # tunel (flannel-wg) — trafego de fora com origem forjada nao casa.
+  local pod_cidr="10.42.0.0/16" comment="k3s-pod-forward-before-oci-reject"
+  local ifc reject_pos router_pos accept_pos
+
+  # Idempotente e auto-corretivo de posicao: remove e reinsere.
+  for ifc in cni0 flannel-wg; do
+    while iptables -D FORWARD -i "$ifc" -s "$pod_cidr" -m comment --comment "$comment" -j ACCEPT 2>/dev/null; do :; done
+  done
+
+  reject_pos=$(iptables -L FORWARD -n --line-numbers | awk '$2=="REJECT" && /icmp-host-prohibited/ {print $1; exit}')
+  if [ -z "$reject_pos" ]; then
+    echo "  FORWARD sem o REJECT da imagem OCI; nada a fazer."
+    netfilter-persistent save >/dev/null
+    return 0
+  fi
+
+  for ifc in flannel-wg cni0; do
+    iptables -I FORWARD "$reject_pos" -i "$ifc" -s "$pod_cidr" -m comment --comment "$comment" -j ACCEPT
+  done
+
+  # Guarda: se o kube-router ja estiver ativo, o ACCEPT tem de ficar DEPOIS do
+  # salto para KUBE-ROUTER-FORWARD; do contrario a NetworkPolicy seria pulada.
+  router_pos=$(iptables -L FORWARD -n --line-numbers | awk '$2=="KUBE-ROUTER-FORWARD" {print $1; exit}')
+  accept_pos=$(iptables -L FORWARD -n --line-numbers | awk -v c="$comment" '$0 ~ c {print $1; exit}')
+  if [ -n "$router_pos" ] && [ "$accept_pos" -le "$router_pos" ]; then
+    for ifc in cni0 flannel-wg; do
+      iptables -D FORWARD -i "$ifc" -s "$pod_cidr" -m comment --comment "$comment" -j ACCEPT 2>/dev/null || true
+    done
+    echo "ERROR: ACCEPT de pod ficaria antes do KUBE-ROUTER-FORWARD ($accept_pos <= $router_pos); revertido."
+    exit 1
+  fi
+
+  netfilter-persistent save >/dev/null
+  echo "  FORWARD: trafego de pod aceito antes do REJECT da OCI (posicao $accept_pos; kube-router em ${router_pos:-ausente})."
+}
+
 wait_for_device() {
   for attempt in $(seq 1 60); do
     if [ -b "$DEVICE" ]; then
@@ -240,6 +291,7 @@ configure_longhorn_volume() {
 install_ssh_key
 configure_application_firewall
 configure_multipath
+configure_pod_forward
 configure_longhorn_volume
 
 findmnt "$LONGHORN_DIR"
