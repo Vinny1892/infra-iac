@@ -402,15 +402,56 @@ funcionar. Corrigido no cofre em 05/09/2026 (419 bytes; o 1Password preserva o
 `\n` final, não apara). Ao criar ou consumir chave privada num campo desses,
 valide com `ssh-keygen -lf` antes de confiar.
 
+Warning: Permanently added '[127.0.0.1]:22622' (ED25519) to the list of known hosts.
+### Caminho de administração: SSH e API do k3s só pela VCN
+
+**A security list não abre SSH (62222) nem a API do k3s (6443) para a internet.** `ssh_allowed_cidr` da unit `network/vcn` é o CIDR da VCN, e a 6443 não tem regra pública: as duas só respondem pela regra `10.20.0.0/16`. Pelo IP público, SSH e `kubectl` dão **timeout** (não "connection refused") — sintoma de security list, não de sshd parado.
+
+Os dois caminhos de administração:
+
+- **Mercurio (agentes e automação).** Ele está na VCN, então fala com regulus e danebola pelos IPs privados. `deploy.sh`, `pre-destroy.sh` e `get-kubeconfig.sh` usam `instance_private_ip`, e o kubeconfig `~/.kube/k3s-oci.yaml` aponta para `https://<IP privado>:6443` (o IP privado e o `127.0.0.1` já estão no certificado da API; o k3s os inclui sozinho). Gere-o com `K3S_USE_MERCURIO_KEY=true bash get-kubeconfig.sh`, que só substitui o arquivo em uso depois de o novo responder a `kubectl get nodes`.
+- **OCI Bastion (operador, de fora).** Unit `network/bastion`, serviço gratuito, endpoint privado na subnet das VMs. Use sessão de **port forwarding**, não *managed SSH*: esta não depende do plugin Bastion do agente, que no Ubuntu aarch64 aparece `STOPPED`. O jeito mais simples é um túnel até a 62222 do mercurio e, de lá, tudo como agente; para `kubectl` direto do notebook, túnel até a 6443 da vm-regulus:
+
+```bash
+BASTION_ID=$(cd oci/tenancy/regulus/us_ashburn_1/network/bastion && terragrunt output -raw bastion_id)
+ALVO=$(cd oci/tenancy/regulus/us_ashburn_1/applications/compute/vm && terragrunt output -raw instance_private_ip)
+ssh-keygen -t ed25519 -N "" -f /tmp/bastion_sessao      # chave descartável da sessão (ed25519 ou RSA)
+oci bastion session create-port-forwarding --bastion-id "$BASTION_ID" \
+  --target-private-ip "$ALVO" --target-port 6443 \
+  --ssh-public-key-file /tmp/bastion_sessao.pub --session-ttl 10800
+# `oci bastion session get --session-id <id>` devolve em ssh-metadata o comando
+# do túnel; ele tem a forma:
+ssh -i /tmp/bastion_sessao -N -L 6443:"$ALVO":6443 -p 22 <session-ocid>@host.bastion.us-ashburn-1.oci.oraclecloud.com
+# Em outro terminal (SSH: mesma coisa com --target-port 62222, depois
+# `ssh -p 62222 ubuntu@127.0.0.1` com a chave do 1Password):
+REGULUS_SSH_HOST=127.0.0.1 K3S_API_SERVER=https://127.0.0.1:6443 bash get-kubeconfig.sh
+```
+
+**Quem aplica a unit `network/bastion` é o operador**, com a chave de API dele: criar Bastion e sessão exige `manage bastion-family`, que o instance principal do mercurio não tem — e não deve ganhar só para isto.
+
+**Ordem de rollout (sem lock-out):** (1) kubeconfig do mercurio no IP privado; (2) aplicar `network/bastion`; (3) abrir sessão e provar `ssh` e `kubectl get nodes` pelo túnel; (4) só então aplicar `network/vcn` — o plan esperado é `0 to add, 1 to change, 0 to destroy`, só a security list. O plan reescreve o bloco inteiro de regras (o atributo é um *set*); compare o conjunto antes/depois, não as linhas.
+
+**Rollback:** reverter o commit e `terragrunt apply` em `network/vcn` — pelo mercurio (o instance principal tem `manage virtual-network-family`) ou, se nada mais responder, pelo console da OCI (*Networking → MainVCN → Security Lists → DefaultSecurityList*), que não depende de porta nenhuma. Por isso fechar a security list não tem como trancar ninguém fora: o canal de recuperação é a API da OCI, não a rede da VCN.
+
+**Armadilhas:**
+
+- **Do mercurio para o IP público da regulus também não passa.** O pacote sai pelo Internet Gateway e volta com o IP público do mercurio como origem, que não está em `10.20.0.0/16`. Qualquer kubeconfig, script ou MCP que ainda aponte para o IP público ou para `k3s.vinny.dev.br:6443` quebra no apply da security list — troque para o IP privado antes.
+- **O agent da danebola foi instalado com `K3S_URL` no IP público.** Ele continua funcionando porque o load balancer interno do agent guarda os endereços dos servers (`/var/lib/rancher/k3s/agent/etc/k3s-agent-load-balancer.json`, `ServerAddresses`), e eles são os privados. O `join_agent` agora passa o IP privado; uma reinstalação do agent corrige o `K3S_URL` herdado.
+- **`terragrunt output` nas units de compute precisa do 1Password** (o `ssh_authorized_keys` é resolvido no parse). No mercurio, `K3S_USE_MERCURIO_KEY=true` resolve a leitura. **Nunca** rode `plan`/`apply` de compute com essa variável sem conferir o plan: ela troca a chave declarada em metadata, e metadata força replacement.
+- **A sessão do Bastion é assíncrona.** `create-port-forwarding` devolve um *work request*, não a sessão: `--wait-for-state` só aceita `SUCCEEDED`/`FAILED`/`CANCELED` (com `ACTIVE` o CLI imprime o *usage* e sai), e o id da sessão vem em `.data.resources[] | select(."entity-type"=="SessionResource") | .identifier`. Mesmo `ACTIVE`, a sessão recusa a chave (`Permission denied (publickey)`) por alguns segundos; repita o `ssh` com `-o IdentitiesOnly=yes`. O `open_tunnel` do `scripts/oci-owner-apply.sh` já faz tudo isso e pode ser usado em modo biblioteca (`OCI_OWNER_APPLY_LIB_ONLY=1`).
+- **A vm-regulus criada pelo `deploy.sh` só autoriza a chave do mercurio.** A `op://Personal/Pessoal` é recusada pelo sshd dela; para provar o caminho pelo Bastion use `K3S_USE_MERCURIO_KEY=true` (chave `op://Lab-IAC/Mercurio SSH`).
+- O `iptables` das VMs continua aceitando 6443 e 62222 de qualquer origem: quem filtra é a security list. Mexer no iptables pelo user_data recriaria as VMs.
+
 ### Acesso SSH da Regulus e o honeypot na 22
 
 **O SSH real da `vm-regulus` fica na porta 62222. A porta 22 é do honeypot (Cowrie) e não dá acesso a nada.**
 
-A tenancy não tem mais IP residencial fixo, então `ssh_allowed_cidr` da unit `network/vcn` é `0.0.0.0/0`. O que substitui a restrição por CIDR:
+A porta 62222 só é alcançável pela VCN (seção anterior). As camadas:
 
 - porta alta — `ssh_port` na security list (`network/vcn`), `local.ssh_port` no user_data da VM (que libera o iptables) e `HARDENED_SSH_PORT` no `deploy.sh`; **os três precisam bater**;
 - `PasswordAuthentication no` + `PermitRootLogin no` via drop-in `/etc/ssh/sshd_config.d/99-regulus.conf`;
-- Cowrie ocupando a 22 como sensor.
+- security list: SSH real só de `10.20.0.0/16`; de fora, só via OCI Bastion;
+- Cowrie ocupando a 22 como sensor. A regra pública da 22 é da subnet, então também alcança a 22 do mercurio e da danebola — onde nada escuta (sshd na 62222) e a conexão é recusada. Fechar a 22 só nelas exige NSG por VNIC.
 
 **Criptografia pós-quântica no sshd: `bash deploy.sh ssh-crypto`.** O drop-in `/etc/ssh/sshd_config.d/10-pqc.conf` restringe o KEX a `sntrup761x25519-sha512@openssh.com` (o único pós-quântico do OpenSSH 9.6) e a host key a ed25519. Cliente sem sntrup761 (OpenSSH < 8.5, Go `x/crypto/ssh`, muitos apps de celular) não conecta mais. O nome começa com `10-` porque no sshd vale o primeiro valor lido. O modo usa o mesmo protocolo do `harden_ssh_port` (dead man's switch de 3 min, validação de fora positiva e negativa) e também roda no fim do `deploy`. Ao migrar as VMs para OpenSSH ≥ 9.9, troque para `mlkem768x25519-sha256`.
 
