@@ -11,21 +11,31 @@ import (
 	"testing"
 )
 
-const gpgDiag2 = `
+const gpgDiag3 = `
 set -u
-K=$1; OBJ=$2; P=pw-teste
-H=$(mktemp -d /tmp/gh.XXXXXX); chmod 700 $H; export GNUPGHOME=$H
-head -c 300 $K/private.asc | head -5
-gpg --batch --list-packets $K/private.asc 2>&1 | grep -E 'secret|protect|s2k|keyid|algo' | head -12
-gpg --batch --quiet --import $K/pub.asc
-gpg --batch --pinentry-mode loopback --passphrase-fd 3 --import $K/private.asc 3< <(printf '%s\n' $P); echo "import rc=$?"
-gpg --batch --with-colons --list-secret-keys | grep -E '^(sec|ssb)' | cut -d: -f1,5,12,15
-echo "== objeto do script"
-timeout 20 gpg --batch --quiet --no-tty --pinentry-mode loopback --passphrase-fd 3 --decrypt $OBJ 3< <(printf '%s\n' $P) | head -c 20 | od -c | head -1; echo "rc=${PIPESTATUS[0]}"
-echo "== mensagem nova"
-echo segredo | gpg --batch --trust-model always -r $(gpg --with-colons --list-keys | awk -F: '/^fpr:/{print $10; exit}') --encrypt >$H/m.gpg
-timeout 20 gpg --batch --quiet --no-tty --pinentry-mode loopback --passphrase-fd 3 --decrypt $H/m.gpg 3< <(printf '%s\n' $P); echo "rc=$?"
-gpgconf --kill gpg-agent
+SCRIPT=$1; OBJ=$2; ROOT=$3
+export MERCURIO_BACKUP_LIB_ONLY=1
+source "$SCRIPT"
+set +e
+step() {
+  local n=$1 lp=$2 umsk=$3
+  echo "== $n (assert=$lp umask=$umsk)"
+  umask $umsk
+  local gh; gh=$(mktemp -d "$ROOT/gpg.XXXXXX")
+  gpg_pub_home "$gh"
+  [[ $lp == 1 ]] && assert_encrypted "$OBJ" "$gh" && echo "assert ok"
+  gpg_secret_home "$gh"; echo "secret rc=$?"
+  ls -la "$gh" "$gh/private-keys-v1.d" | head -12
+  GNUPGHOME=$gh timeout 20 gpg --batch --quiet --no-tty --pinentry-mode loopback --passphrase-fd 3 --decrypt "$OBJ" 3< <(printf '%s\n' pw-teste) | head -c 4 | od -c | head -1
+  echo "fd rc=${PIPESTATUS[0]}"
+  timeout 20 bash -c "$(declare -f decrypt_to); OP_BIN=$OP_BIN KEY_ITEM='$KEY_ITEM' GPG_BIN=$GPG_BIN decrypt_to $gh $OBJ" | head -c 4 | od -c | head -1
+  echo "decrypt_to rc=${PIPESTATUS[0]}"
+  GNUPGHOME=$gh gpgconf --kill gpg-agent
+}
+step a 1 077
+step b 0 077
+step c 1 022
+step d 0 022
 `
 
 func TestZZGpgDiag(t *testing.T) {
@@ -34,9 +44,16 @@ func TestZZGpgDiag(t *testing.T) {
 	}
 	e := newMercurioBackupEnv(t)
 	out, err := e.run(t, nil, "backup")
-	t.Logf("backup err=%v", err)
-	o, _ := exec.Command("bash", "-c", gpgDiag2, "_", e.keys,
-		filepath.Join(e.bucket, "daily/mercurio-20261214T041700Z.tar.zst.gpg")).CombinedOutput()
-	t.Logf("%s\n%s", out[:0], o)
+	t.Logf("backup err=%v %d", err, len(out))
+	cmd := exec.Command("bash", "-c", gpgDiag3, "_",
+		filepath.Join(repoRoot(t), mercurioBackupDir, "mercurio-backup.sh"),
+		filepath.Join(e.bucket, "daily/mercurio-20261214T041700Z.tar.zst.gpg"), e.root)
+	cmd.Env = append(os.Environ(),
+		"PATH="+filepath.Join(e.root, "bin")+":"+os.Getenv("PATH"),
+		"TEST_KEYS="+e.keys, "TEST_PASSPHRASE=pw-teste", "XDG_RUNTIME_DIR=",
+		"MERCURIO_BACKUP_PUBKEY="+filepath.Join(e.keys, "pub.asc"),
+		"MERCURIO_BACKUP_KEY_FPR="+e.fpr)
+	o, _ := cmd.CombinedOutput()
+	t.Logf("\n%s", o)
 	t.Fail()
 }
