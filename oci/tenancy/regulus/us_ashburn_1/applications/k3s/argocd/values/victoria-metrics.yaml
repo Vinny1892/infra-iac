@@ -200,6 +200,13 @@ vmagent:
         memory: 512Mi
     extraArgs:
       promscrape.streamParse: "true"
+      # No K3s o kubelet e o apiserver do node server sao o mesmo processo e
+      # o /metrics do kubelet da regulus devolve o registry inteiro (16,8 MB
+      # medidos em 14/12, igual ao do apiserver). Passou dos 16 MB padrao as
+      # 06:44 e os dois scrapes da regulus cairam (TargetDown,
+      # KubeletInstanceUnreachable). Com streamParse o custo de memoria nao
+      # cresce com o tamanho da resposta.
+      promscrape.maxScrapeSize: 64MiB
 
 # O kubelet repete estas tres metricas de container em /metrics/cadvisor e
 # /metrics/resource. Mantemos o resource endpoint pelas metricas pod_* e node_*
