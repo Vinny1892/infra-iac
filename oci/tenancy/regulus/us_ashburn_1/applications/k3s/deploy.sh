@@ -102,7 +102,8 @@ detect_ssh_port() {
 # comando com "Backend configuration changed" e o -auto-approve nao tem como
 # responder. Ja custou o destroy dos helm releases uma vez: o `|| true` engoliu
 # a falha e o state seguiu com releases apontando para um cluster destruido.
-# O state real vive no S3, entao reconfigurar o backend local e inofensivo.
+# O state real vive no OCI Object Storage, entao reconfigurar apenas os
+# metadados locais do backend e inofensivo.
 tg_init() {
   terragrunt init -reconfigure --non-interactive >/dev/null
 }
@@ -681,19 +682,14 @@ fetch_kubeconfig() {
   echo "Kubeconfig salvo em $KUBECONFIG_PATH"
 }
 
-# Clean up stuck Terraform state locks and pending Helm releases
+# Limpa Helm releases pendentes. O lock de state (nativo do backend `oci`, um
+# objeto `<key>.lock` no bucket) nunca e removido automaticamente: o apply e o
+# destroy esperam ate 2 min com -lock-timeout e, se o lock persistir, falham.
+# force-unlock exige diagnostico e motivo registrado.
 cleanup_helms_state() {
-  echo "==> Limpando state locks e helm releases pendentes..."
+  echo "==> Limpando helm releases pendentes..."
   cd "$SCRIPT_DIR/helms"
   tg_init
-
-  # Force-unlock any stuck state lock
-  local lock_id
-  lock_id=$(K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt plan 2>&1 | grep -oP 'ID:\s+\K[a-f0-9-]+' | head -1) || true
-  if [ -n "${lock_id:-}" ]; then
-    echo "  Removendo state lock $lock_id..."
-    terragrunt force-unlock -force "$lock_id" 2>/dev/null || true
-  fi
 
   # Clean up pending-install/pending-upgrade helm releases
   for ns in metallb-system cert-manager longhorn-system argocd; do
@@ -710,7 +706,7 @@ deploy_helms() {
   echo "==> Deploy helm releases (cert-manager, longhorn, argocd)..."
   cleanup_helms_state
   cd "$SCRIPT_DIR/helms"
-  K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt apply --auto-approve
+  K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt apply --auto-approve -lock-timeout=2m
 }
 
 bootstrap_backup_secrets() {
@@ -961,13 +957,7 @@ destroy() {
     echo "==> Destruindo helm releases..."
     cd "$SCRIPT_DIR/helms"
     tg_init
-    # Force-unlock before destroy too
-    local lock_id
-    lock_id=$(K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt plan 2>&1 | grep -oP 'ID:\s+\K[a-f0-9-]+' | head -1) || true
-    if [ -n "${lock_id:-}" ]; then
-      terragrunt force-unlock -force "$lock_id" 2>/dev/null || true
-    fi
-    if ! K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt destroy --auto-approve; then
+    if ! K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt destroy --auto-approve -lock-timeout=2m; then
       echo "AVISO: destroy dos helm releases falhou. Coletando diagnostico..."
       local kc=(kubectl --kubeconfig "$KUBECONFIG_PATH" -n longhorn-system)
       "${kc[@]}" get jobs 2>/dev/null || true

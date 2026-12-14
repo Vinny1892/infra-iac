@@ -139,11 +139,10 @@ fora desta migração.
 1. `oci`, `op`, `jq`, `aws` e `mise` (ou `terragrunt`) no PATH.
 2. `OCI_TERRAFORM_AUTH` vazio ou `APIKey`, e a API key do profile
    `OCI_CLI_PROFILE` (padrão `DEFAULT`) autenticando.
-3. Profile AWS `personal` respondendo. **O state ainda vive no S3** e segue lá
-   até o card S (migração do state). O state desta unit nasce em
-   `infra-terraform-state-seila`, na key
-   `oci/tenancy/regulus/us_ashburn_1/identity/object-storage/terraform.tfstate`.
-   O card S precisa copiá-lo junto com os demais.
+3. Profile AWS `personal` respondendo. **À época deste apply**, o state ainda
+   vivia no backend S3 legado e precisava permanecer legível até a migração do
+   card S. Esta nota é histórica; o backend atual está documentado no
+   `root.hcl` e no `oci/README.md`.
 4. `op` com sessão e acesso ao vault `Lab-IAC`.
 5. `identity/leo` com plan **sem diff**. Este apply só lê o nome do dynamic
    group de lá.
