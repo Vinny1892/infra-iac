@@ -1,0 +1,27 @@
+# Rate limit do grafana-k3s.vinny.dev.br, por IP de cliente.
+#
+# Anexado ao Ingress do Grafana (values/victoria-metrics.yaml) pela anotacao
+# `monitoring-rate-limit@kubernetescrd` (formato <namespace>-<nome>; o Traefik
+# nao aceita Middleware de outro namespace).
+#
+# O Grafana ja bloqueia o usuario apos logins errados seguidos, mas isso trava
+# o dono junto e nao segura flood em /api. O limite fica folgado porque abrir um
+# dashboard dispara uma rajada de consultas (uma por painel) do mesmo IP.
+#
+# O IP do cliente vem do X-Forwarded-For que a Cloudflare preenche (depth 1).
+# So e confiavel porque o Traefik so preserva X-Forwarded-* das faixas da
+# Cloudflare e a 80/443 da vm-regulus so aceita conexao delas (NSG
+# regulus-public, unit network/nsg).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit
+  namespace: monitoring
+spec:
+  rateLimit:
+    average: 300
+    period: 1m
+    burst: 200
+    sourceCriterion:
+      ipStrategy:
+        depth: 1

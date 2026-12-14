@@ -103,6 +103,9 @@ resource "oci_core_instance" "instance" {
     subnet_id        = local.effective_primary_subnet_id
     assign_public_ip = local.use_reserved_public_ip ? false : var.assign_public_ip
     display_name     = "${var.instance_name}-vnic"
+    # null (e nao []) quando nao ha NSG: nsg_ids e Optional+Computed no
+    # provider, e omitir preserva o que a VNIC ja tem sem gerar diff.
+    nsg_ids = length(var.nsg_ids) > 0 ? var.nsg_ids : null
   }
 
   metadata = {
@@ -117,8 +120,15 @@ resource "oci_core_instance" "instance" {
   # A OCI trata mudanças em ssh_authorized_keys como replacement da instância.
   # A chave configurada continua sendo usada em criações novas; rotações em nós
   # existentes devem atualizar authorized_keys dentro do sistema operacional.
+  #
+  # O user_data segue a mesma regra: o cloud-init so o executa no primeiro boot,
+  # entao editar o script nao muda nada numa VM viva — so a substitui. Sem o
+  # ignore, qualquer ajuste de texto no script vira um destroy/recreate escondido
+  # no proximo apply de rotina (aconteceu no mercurio: dois `echo` alterados em
+  # db05b05 deixaram a VM marcada para replacement). VM nova continua nascendo
+  # com o script atual; reprovisionar e explicito (`-replace` ou deploy.sh).
   lifecycle {
-    ignore_changes = [metadata["ssh_authorized_keys"]]
+    ignore_changes = [metadata["ssh_authorized_keys"], metadata["user_data"]]
   }
 }
 

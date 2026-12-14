@@ -1,0 +1,33 @@
+# Rate limit do memory.vinny.dev.br, por IP de cliente.
+#
+# Anexado ao Ingress pela anotacao `ai-memory-rate-limit@kubernetescrd`
+# (formato <namespace>-<nome>; o Traefik nao aceita Middleware de outro
+# namespace, entao cada namespace exposto tem o seu).
+#
+# O ai-memory tem auth propria por bearer token; isto nao substitui a auth, so
+# tira o servico do alcance de flood e de forca bruta de token barata.
+#
+# Dimensionamento: ~10 req/min em media (Traefik, 2026-12-14, 3,5 h de amostra).
+# Todos os agentes do mercurio saem pelo MESMO IP publico, entao o balde e
+# compartilhado por eles: o teto fica ~30x a media e o burst cobre varios
+# agentes fazendo recall no mesmo turno. Se aparecer 429 legitimo, suba aqui.
+#
+# O IP do cliente vem do X-Forwarded-For que a Cloudflare preenche (depth 1 =
+# entrada mais a direita). Isso so e confiavel porque (1) o Traefik so preserva
+# X-Forwarded-* vindo das faixas da Cloudflare (values/traefik.yaml) e (2) a
+# 80/443 da vm-regulus so aceita conexao dessas faixas (NSG regulus-public, unit
+# network/nsg). Sem (2), bastava bater direto no origin com um XFF novo a cada
+# requisicao.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit
+  namespace: ai-memory
+spec:
+  rateLimit:
+    average: 300
+    period: 1m
+    burst: 150
+    sourceCriterion:
+      ipStrategy:
+        depth: 1
