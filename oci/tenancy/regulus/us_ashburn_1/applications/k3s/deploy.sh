@@ -749,7 +749,7 @@ restore_minecraft_data() {
   # Restaura o backup que o pre-destroy registrou, NAO "o mais recente".
   #
   # O catalogo do Longhorn e populado por uma sincronizacao assincrona a partir
-  # do S3, e num cluster recem-criado ele comeca vazio e vai enchendo. A versao
+  # do backupstore (OCI), e num cluster recem-criado ele comeca vazio e vai enchendo. A versao
   # anterior esperava aparecer QUALQUER backup do minecraft e pegava o mais novo
   # da lista — que, no meio da sincronizacao, e o mais novo dos que ja chegaram,
   # nao o mais novo que existe.
@@ -778,6 +778,13 @@ restore_minecraft_data() {
   echo "==> Aguardando o backup $wanted_backup aparecer no catalogo..."
   local backup_url=""
   for i in $(seq 1 60); do
+    # O BackupTarget (OCI) faz poll a cada 6h para caber na franquia de
+    # requisicoes; sem pedir sync, o catalogo de um cluster recem-criado so
+    # chegaria no proximo timer. A cada minuto, pede de novo.
+    if [ $(( (i - 1) % 6 )) -eq 0 ]; then
+      "${kubectl_cmd[@]}" -n longhorn-system patch backuptarget default --type merge \
+        -p "{\"spec\":{\"syncRequestedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" >/dev/null
+    fi
     backup_url=$("${kubectl_cmd[@]}" -n longhorn-system get backups.longhorn.io \
       "$wanted_backup" -o jsonpath='{.status.url}' 2>/dev/null || true)
     local state
@@ -793,7 +800,7 @@ restore_minecraft_data() {
   if [ -z "$backup_url" ]; then
     echo "ERROR: o backup $wanted_backup nao apareceu Completed no catalogo em 10 min."
     echo "  Recusando restaurar outro backup no lugar dele, e recusando criar"
-    echo "  volume vazio. Verifique o backupstore no S3 antes de prosseguir."
+    echo "  volume vazio. Verifique o backupstore na OCI (lab-longhorn-backup) antes de prosseguir."
     exit 1
   fi
   echo "  encontrado: $backup_url"

@@ -30,7 +30,7 @@ if ! op item get "$RCON_ITEM" --vault "$VAULT" --format json >"$TMP_DIR/rcon-ite
 fi
 
 # `op read` imprime newline. Kubernetes preserva bytes de --from-file, entao
-# remover esse byte aqui e essencial: ele invalida a assinatura AWS.
+# remover esse byte aqui e essencial: ele invalida a assinatura SigV4.
 #
 # A senha do RCON nao e mais lida aqui — o item acima continua sendo criado
 # porque o ESO precisa que ele exista, mas quem materializa o Secret e o
@@ -44,7 +44,10 @@ chmod 600 "$TMP_DIR"/*
 
 "${KUBECTL[@]}" get namespace minecraft >/dev/null 2>&1 || "${KUBECTL[@]}" create namespace minecraft
 
-"${KUBECTL[@]}" -n longhorn-system create secret generic longhorn-aws-backup \
+# Nome novo (longhorn-oci-backup), nao o antigo longhorn-aws-backup: o Secret
+# antigo, com a chave AWS, fica intocado no cluster ate o desligamento do S3,
+# para que reverter o BackupTarget para o S3 seja so reverter o PR.
+"${KUBECTL[@]}" -n longhorn-system create secret generic longhorn-oci-backup \
   --from-file=AWS_ACCESS_KEY_ID="$TMP_DIR/AWS_ACCESS_KEY_ID" \
   --from-file=AWS_SECRET_ACCESS_KEY="$TMP_DIR/AWS_SECRET_ACCESS_KEY" \
   --from-file=AWS_ENDPOINTS="$TMP_DIR/AWS_ENDPOINTS" \
