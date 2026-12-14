@@ -10,6 +10,14 @@
 # O consumo fisico observado em 20/11/2026 era de ~40 GiB por no. Para manter
 # os discos em 100 GB sem sacrificar as duas replicas, usamos reserva de 10% e
 # 120% de thin provisioning. O limite fisico minimo continua em 10% livre.
+#
+# ATENCAO: storageReservedPercentageForDefaultDisk so vale quando o disco
+# default e CRIADO. Os discos que ja existiam ficaram com o default antigo do
+# chart (30% = 31,5 GB) em nodes.longhorn.io spec.disks.*.storageReserved, e com
+# isso a danebola nao cabia mais a 2a replica do vlsingle-vmks (Degraded de
+# 03/12 a 14/12/2026, "insufficient storage" com 90 GB fisicos livres). Corrigido
+# em runtime para 10% (10508926156 bytes). Ao conferir capacidade, olhe o
+# storageReserved do disco, nao so este setting.
 defaultSettings:
   defaultReplicaCount: 2
   storageReservedPercentageForDefaultDisk: 10
