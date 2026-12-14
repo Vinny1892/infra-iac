@@ -1,0 +1,146 @@
+# Testes de disparo das regras de vmrule-cluster-health.yaml com series
+# sinteticas (vmalert-tool unittest, mesmo formato do promtool).
+# Rodar: bash scripts/test-alert-rules.sh
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+
+tests:
+  # O incidente real: vlsingle preso em ContainerCreating.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_waiting_reason{namespace="monitoring",pod="vlsingle-vmks-0",container="vlsingle",reason="ContainerCreating"}'
+        values: "1x40"
+      - series: 'kube_pod_status_phase{namespace="monitoring",pod="vlsingle-vmks-0",phase="Pending"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PodStuckWaiting
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PodStuckWaiting
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: monitoring
+              pod: vlsingle-vmks-0
+              container: vlsingle
+              reason: ContainerCreating
+            exp_annotations:
+              summary: "Pod monitoring/vlsingle-vmks-0 preso em ContainerCreating ha mais de 15 min"
+              description: "Container vlsingle nao sai de ContainerCreating. Comece por: kubectl -n monitoring describe pod vlsingle-vmks-0 (eventos de FailedMount/FailedAttachVolume/ErrImagePull)."
+      # Pending com motivo de container nao gera o segundo alerta.
+      - eval_time: 30m
+        alertname: PodPendingTooLong
+        exp_alerts: []
+
+  # Pending sem motivo de container (Unschedulable) cai no PodPendingTooLong.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_status_phase{namespace="ai-memory",pod="ai-memory-0",phase="Pending"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PodPendingTooLong
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: ai-memory
+              pod: ai-memory-0
+            exp_annotations:
+              summary: "Pod ai-memory/ai-memory-0 em Pending ha mais de 15 min"
+              description: "Provavel Unschedulable (CPU/memoria/afinidade) ou PVC sem bind. Veja os eventos do pod."
+
+  # Volume detached com pod vivo usando o PVC: alerta. Sem pod: silencio.
+  - interval: 1m
+    input_series:
+      - series: 'longhorn_volume_state{volume="pvc-9cc4",pvc="vlsingle-vmks",pvc_namespace="monitoring",node="vm-regulus-vnic"}'
+        values: "3x30"
+      - series: 'kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="monitoring",pod="vlsingle-vmks-0",persistentvolumeclaim="vlsingle-vmks",volume="data"}'
+        values: "1x30"
+      - series: 'kube_pod_status_phase{namespace="monitoring",pod="vlsingle-vmks-0",phase="Pending"}'
+        values: "1x30"
+      - series: 'longhorn_volume_state{volume="pvc-e8bc",pvc="minecraft-data",pvc_namespace="minecraft",node="danebola-vnic"}'
+        values: "3x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LonghornVolumeNotAttachedWhileInUse
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              volume: pvc-9cc4
+              pvc: vlsingle-vmks
+              pvc_namespace: monitoring
+            exp_annotations:
+              summary: "Volume Longhorn pvc-9cc4 nao esta attached, mas monitoring/vlsingle-vmks esta em uso"
+              description: "Existe pod usando o PVC e o volume segue detached/attaching. Foi assim que o vlsingle ficou preso (multipathd segurando o disco)."
+
+  # CronJob de backup: agendado hoje, ultimo sucesso ontem, sem job ativo.
+  - interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="minecraft",cronjob="minecraft-longhorn-backup"}'
+        values: "172800x20"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="minecraft",cronjob="minecraft-longhorn-backup"}'
+        values: "86460x20"
+      - series: 'kube_cronjob_status_active{namespace="minecraft",cronjob="minecraft-longhorn-backup"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CronJobLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: minecraft
+              cronjob: minecraft-longhorn-backup
+            exp_annotations:
+              summary: "CronJob minecraft/minecraft-longhorn-backup: a ultima execucao falhou"
+              description: "kubectl -n minecraft get jobs --sort-by=.metadata.creationTimestamp e os logs do ultimo pod."
+
+  # Job em andamento nao e falha.
+  - interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="ai-memory",cronjob="ai-memory-backup"}'
+        values: "172800x20"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="ai-memory",cronjob="ai-memory-backup"}'
+        values: "86460x20"
+      - series: 'kube_cronjob_status_active{namespace="ai-memory",cronjob="ai-memory-backup"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'argocd_app_info{name="victoria-metrics",project="oci-observability",health_status="Degraded",sync_status="Synced",namespace="argocd"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ArgoCDAppUnhealthy
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: ArgoCDAppUnhealthy
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              name: victoria-metrics
+              project: oci-observability
+              health_status: Degraded
+            exp_annotations:
+              summary: "Application ArgoCD victoria-metrics Degraded ha 30 min"
+              description: "kubectl -n argocd get application victoria-metrics -o jsonpath='{.status.conditions}'"
+
+  - interval: 1m
+    input_series:
+      - series: 'kube_node_status_condition{node="danebola-vnic",condition="Ready",status="true"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: NodeNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              node: danebola-vnic
+            exp_annotations:
+              summary: "Node danebola-vnic NotReady ha 5 min"
+              description: "Workloads e replicas Longhorn desse node estao fora. SSH na porta 62222 ou o canal de recuperacao do CLAUDE.md."

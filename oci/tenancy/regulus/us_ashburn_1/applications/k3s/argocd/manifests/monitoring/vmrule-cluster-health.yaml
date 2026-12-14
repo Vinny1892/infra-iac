@@ -1,0 +1,352 @@
+# Regras que existem porque o vlsingle-vmks ficou 10 dias em ContainerCreating
+# (22/11 -> 12/2026) sem ninguem saber. Regra do Vinicius: workload preso,
+# volume com falha, Application Degraded ou backup falhando tem de virar
+# alerta e chegar a ele, nao ser descoberto por ele.
+#
+# Convencoes:
+# - severity: critical = algo ja esta fora ou perdendo dado; warning = precisa
+#   de acao, mas ainda nao derrubou nada. Ambos vao para o Telegram.
+# - Toda regra traz o objeto quebrado nos labels (namespace/pod/volume/app):
+#   quem recebe o alerta nao deveria precisar abrir o cluster para saber o que
+#   olhar.
+# - Os testes em tests/unit/alert_rules_test.go exigem a cobertura minima
+#   abaixo; remover uma regra quebra o CI de proposito.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: cluster-health
+  namespace: monitoring
+spec:
+  groups:
+    - name: cluster-health.pods
+      interval: 1m
+      rules:
+        # O caso do vlsingle: pod parado num estado de espera que nunca resolve
+        # sozinho (volume que nao monta, imagem que nao baixa, secret ausente).
+        - alert: PodStuckWaiting
+          expr: |
+            max by (namespace, pod, container, reason) (
+              kube_pod_container_status_waiting_reason{reason=~"ContainerCreating|PodInitializing|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|CreateContainerError|InvalidImageName|RunContainerError"} == 1
+            )
+            or
+            max by (namespace, pod, container, reason) (
+              kube_pod_init_container_status_waiting_reason{reason=~"ContainerCreating|PodInitializing|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|CreateContainerError|InvalidImageName|RunContainerError"} == 1
+            )
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} preso em {{ $labels.reason }} ha mais de 15 min"
+            description: "Container {{ $labels.container }} nao sai de {{ $labels.reason }}. Comece por: kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }} (eventos de FailedMount/FailedAttachVolume/ErrImagePull)."
+
+        # Pending sem motivo de container (ex.: Unschedulable por falta de
+        # recurso ou de PVC). Pods com motivo de espera ja caem na regra acima.
+        - alert: PodPendingTooLong
+          expr: |
+            max by (namespace, pod) (kube_pod_status_phase{phase="Pending"} == 1)
+            unless on (namespace, pod)
+            max by (namespace, pod) (
+              kube_pod_container_status_waiting_reason == 1
+              or kube_pod_init_container_status_waiting_reason == 1
+            )
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} em Pending ha mais de 15 min"
+            description: "Provavel Unschedulable (CPU/memoria/afinidade) ou PVC sem bind. Veja os eventos do pod."
+
+        - alert: PodCrashLooping
+          expr: |
+            max by (namespace, pod, container) (
+              max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[10m]) == 1
+            )
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) em CrashLoopBackOff"
+            description: "O container cai e o kubelet esta em backoff. kubectl -n {{ $labels.namespace }} logs {{ $labels.pod }} -c {{ $labels.container }} --previous"
+
+        # Restart em loop sem chegar a CrashLoopBackOff (ex.: OOMKilled a cada
+        # poucos minutos, liveness probe derrubando).
+        - alert: ContainerRestartLoop
+          expr: |
+            max by (namespace, pod, container) (
+              increase(kube_pod_container_status_restarts_total[30m])
+            ) >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) reiniciou {{ $value | printf \"%.0f\" }}x em 30 min"
+            description: "Restarts em sequencia. Confira OOMKilled/liveness: kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}"
+
+    - name: cluster-health.workloads
+      interval: 1m
+      rules:
+        - alert: DeploymentReplicasUnavailable
+          expr: |
+            max by (namespace, deployment) (
+              kube_deployment_spec_replicas > kube_deployment_status_replicas_available
+            )
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} com replicas indisponiveis ha 15 min"
+            description: "Replicas desejadas acima das disponiveis. Veja os pods do Deployment e os eventos do ReplicaSet."
+
+        - alert: StatefulSetReplicasUnavailable
+          expr: |
+            max by (namespace, statefulset) (
+              kube_statefulset_replicas > kube_statefulset_status_replicas_ready
+            )
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "StatefulSet {{ $labels.namespace }}/{{ $labels.statefulset }} com replicas nao prontas ha 15 min"
+            description: "Replicas desejadas acima das prontas. Em StatefulSet com PVC Longhorn, confira o volume (LonghornVolume*)."
+
+        - alert: DaemonSetPodsUnavailable
+          expr: |
+            max by (namespace, daemonset) (
+              kube_daemonset_status_desired_number_scheduled > kube_daemonset_status_number_available
+            )
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "DaemonSet {{ $labels.namespace }}/{{ $labels.daemonset }} com pods indisponiveis ha 15 min"
+            description: "Algum node nao tem o pod do DaemonSet pronto (CSI do Longhorn, Traefik e vlagent sao DaemonSets)."
+
+    - name: cluster-health.storage
+      interval: 1m
+      rules:
+        - alert: PersistentVolumeClaimPending
+          expr: max by (namespace, persistentvolumeclaim) (kube_persistentvolumeclaim_status_phase{phase="Pending"} == 1)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} em Pending ha 15 min"
+            description: "O provisionamento nao aconteceu. No Longhorn, costuma ser espaco agendavel insuficiente (storageReserved/overprovisioning)."
+
+        - alert: PersistentVolumeClaimLost
+          expr: max by (namespace, persistentvolumeclaim) (kube_persistentvolumeclaim_status_phase{phase="Lost"} == 1)
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} perdeu o volume (Lost)"
+            description: "O PV por tras do PVC sumiu. Nao apague o PVC antes de checar backups no Longhorn."
+
+        - alert: VolumeAttachmentFailed
+          expr: |
+            max by (volumeattachment) (kube_volumeattachment_status_attached == 0)
+            * on (volumeattachment) group_left (node, attacher)
+            max by (volumeattachment, node, attacher) (kube_volumeattachment_info)
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "VolumeAttachment {{ $labels.volumeattachment }} nao anexou no node {{ $labels.node }} ha 15 min"
+            description: "O CSI ({{ $labels.attacher }}) nao conseguiu anexar o volume. kubectl describe volumeattachment {{ $labels.volumeattachment }}"
+
+        # Labels do longhorn-manager: volume, pvc, pvc_namespace, node.
+        # robustness: 0 unknown, 1 healthy, 2 degraded, 3 faulted.
+        - alert: LonghornVolumeDegraded
+          expr: max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness == 2)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Volume Longhorn {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}) degraded ha 15 min"
+            description: "Rodando com menos replicas que o configurado. Se outra replica cair, o volume fica faulted."
+
+        - alert: LonghornVolumeFaulted
+          expr: max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness == 3)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Volume Longhorn {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}) FAULTED"
+            description: "Nenhuma replica saudavel: o workload esta sem disco. Ver runbook de Longhorn antes de qualquer salvage."
+
+        # state: 1 creating, 2 attached, 3 detached, 4 attaching, 5 detaching.
+        # "Deveria estar attached" = existe pod vivo (Pending/Running) usando o
+        # PVC. O Minecraft pausado (replicas=0) nao tem pod, entao nao alerta.
+        - alert: LonghornVolumeNotAttachedWhileInUse
+          expr: |
+            max by (volume, pvc, pvc_namespace) (longhorn_volume_state != 2)
+            and on (pvc_namespace, pvc)
+            label_replace(
+              label_replace(
+                max by (namespace, persistentvolumeclaim) (
+                  kube_pod_spec_volumes_persistentvolumeclaims_info
+                  * on (namespace, pod) group_left ()
+                  max by (namespace, pod) (kube_pod_status_phase{phase=~"Pending|Running"} == 1)
+                ),
+                "pvc_namespace", "$1", "namespace", "(.*)"
+              ),
+              "pvc", "$1", "persistentvolumeclaim", "(.*)"
+            )
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Volume Longhorn {{ $labels.volume }} nao esta attached, mas {{ $labels.pvc_namespace }}/{{ $labels.pvc }} esta em uso"
+            description: "Existe pod usando o PVC e o volume segue detached/attaching. Foi assim que o vlsingle ficou preso (multipathd segurando o disco)."
+
+    - name: cluster-health.argocd
+      interval: 1m
+      rules:
+        - alert: ArgoCDAppUnhealthy
+          expr: max by (name, project, health_status) (argocd_app_info{health_status=~"Degraded|Missing|Unknown"} == 1)
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Application ArgoCD {{ $labels.name }} {{ $labels.health_status }} ha 30 min"
+            description: "kubectl -n argocd get application {{ $labels.name }} -o jsonpath='{.status.conditions}'"
+
+        - alert: ArgoCDAppOutOfSync
+          expr: max by (name, project) (argocd_app_info{sync_status="OutOfSync"} == 1)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Application ArgoCD {{ $labels.name }} OutOfSync ha 30 min"
+            description: "O cluster diverge do git e o auto-sync nao resolveu. Veja o log do argocd-application-controller."
+
+        # O app victoria-metrics ja ficou dias em Progressing num cluster
+        # recriado (CRD e CR no mesmo sync) sem nenhum sinal.
+        - alert: ArgoCDAppProgressingTooLong
+          expr: max by (name, project) (argocd_app_info{health_status="Progressing"} == 1)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Application ArgoCD {{ $labels.name }} em Progressing ha mais de 1h"
+            description: "Rollout que nao termina: costuma ser pod preso ou recurso que nunca fica Ready."
+
+        - alert: ArgoCDMetricsAbsent
+          expr: absent(argocd_app_info)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Sem metricas do ArgoCD ha 15 min"
+            description: "O scrape do argocd-application-controller parou: os alertas de Application ficaram cegos."
+
+    - name: cluster-health.nodes
+      interval: 30s
+      rules:
+        - alert: NodeNotReady
+          expr: max by (node) (kube_node_status_condition{condition="Ready", status="true"} == 0)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Node {{ $labels.node }} NotReady ha 5 min"
+            description: "Workloads e replicas Longhorn desse node estao fora. SSH na porta 62222 ou o canal de recuperacao do CLAUDE.md."
+
+        - alert: KubeStateMetricsAbsent
+          expr: absent(kube_pod_status_phase)
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Sem metricas do kube-state-metrics ha 10 min"
+            description: "Quase todas as regras deste arquivo dependem dele: sem KSM o cluster pode quebrar em silencio."
+
+    - name: cluster-health.backups
+      interval: 1m
+      rules:
+        # A ultima execucao agendada nao terminou com sucesso: o ultimo
+        # sucesso e mais de 1h anterior ao ultimo agendamento e nao ha job
+        # ativo (job longo em andamento nao conta como falha).
+        - alert: CronJobLastRunFailed
+          expr: |
+            max by (namespace, cronjob) (
+              kube_cronjob_status_last_schedule_time - kube_cronjob_status_last_successful_time
+            ) > 3600
+            and on (namespace, cronjob)
+            max by (namespace, cronjob) (kube_cronjob_status_active) == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }}: a ultima execucao falhou"
+            description: "kubectl -n {{ $labels.namespace }} get jobs --sort-by=.metadata.creationTimestamp e os logs do ultimo pod."
+
+        - alert: CronJobNeverSucceeded
+          expr: |
+            max by (namespace, cronjob) (kube_cronjob_status_last_schedule_time)
+            unless on (namespace, cronjob)
+            max by (namespace, cronjob) (kube_cronjob_status_last_successful_time)
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} ja rodou e nunca teve sucesso"
+            description: "Agendado pelo menos uma vez, sem nenhum job completo registrado."
+
+        - alert: BackupNoRecentSuccess
+          expr: |
+            (time() - max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{cronjob=~".*backup.*"})) > 26 * 3600
+            unless on (namespace, cronjob)
+            max by (namespace, cronjob) (kube_cronjob_spec_suspend == 1)
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Backup {{ $labels.namespace }}/{{ $labels.cronjob }} sem sucesso ha mais de 26h"
+            description: "Os backups sao diarios: mais de 26h sem sucesso significa ao menos uma noite perdida."
+
+        # Jobs avulsos (sem CronJob dono); os de CronJob ficam com as regras
+        # acima, que olham so a ultima execucao e nao o historico de falhas.
+        - alert: JobFailed
+          expr: |
+            max by (namespace, job_name) (kube_job_status_failed > 0)
+            unless on (namespace, job_name)
+            max by (namespace, job_name) (kube_job_owner{owner_kind="CronJob"})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Job {{ $labels.namespace }}/{{ $labels.job_name }} falhou"
+            description: "kubectl -n {{ $labels.namespace }} logs job/{{ $labels.job_name }}"
+
+        # state: 0 New, 1 Pending, 2 InProgress, 3 Completed, 4 Error, 5 Unknown.
+        - alert: LonghornBackupFailed
+          expr: max by (backup, volume) (longhorn_backup_state == 4)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Backup Longhorn {{ $labels.backup }} do volume {{ $labels.volume }} em Error"
+            description: "kubectl -n longhorn-system get backups.longhorn.io {{ $labels.backup }} -o yaml (status.error)."
+
+    - name: cluster-health.certificates
+      interval: 5m
+      rules:
+        - alert: CertificateExpiringSoon
+          expr: |
+            max by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds - time()) < 20 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificado {{ $labels.namespace }}/{{ $labels.name }} expira em {{ $value | humanizeDuration }}"
+            description: "O cert-manager renova aos 30 dias do fim; abaixo de 20 a renovacao esta falhando. Veja o CertificateRequest/Order."
+
+        - alert: CertificateNotReady
+          expr: max by (namespace, name) (certmanager_certificate_ready_status{condition="True"} == 0)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificado {{ $labels.namespace }}/{{ $labels.name }} nao esta Ready ha 30 min"
+            description: "kubectl -n {{ $labels.namespace }} describe certificate {{ $labels.name }}"
