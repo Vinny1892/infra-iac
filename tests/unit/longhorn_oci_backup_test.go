@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,10 +58,8 @@ func TestLonghornBackupTargetPointsToOCI(t *testing.T) {
 	assert.Equal(t, "longhorn-oci-backup", spec["credentialSecret"],
 		"Secret novo; o longhorn-aws-backup fica so para rollback ate o desligamento do S3")
 
-	poll, err := time.ParseDuration(spec["pollInterval"].(string))
-	require.NoError(t, err)
-	assert.GreaterOrEqual(t, poll, 6*time.Hour,
-		"cada poll lista o backupstore inteiro; abaixo de 6h estoura 50 mil req/mes")
+	// pollInterval agora e 0s (sem timer em memoria) e a cadencia de 6h vem do
+	// CronJob: ver longhorn_backuptarget_sync_test.go.
 }
 
 func TestLonghornRecurringJobsNeverUseDefaultGroup(t *testing.T) {

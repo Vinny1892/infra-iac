@@ -1,0 +1,111 @@
+# Sync periodico do BackupTarget sem timer dentro do longhorn-manager.
+#
+# Com pollInterval 0s (ver backup-target.yaml) o Longhorn so lista o
+# backupstore quando spec.syncRequestedAt passa de status.lastSyncedAt. Este
+# CronJob faz exatamente isso a cada 6h e mais nada: nao muda URL, credencial
+# nem pollInterval, e nao toca volumes ou backups. Quem lista a OCI continua
+# sendo o owner do BackupTarget; aqui so sai um PATCH para o apiserver.
+#
+# RBAC minimo: get/patch somente no CR `default`. Sem list, sem create, sem
+# acesso a outros CRs do Longhorn.
+#
+# Rollback: PR que volte pollInterval para 6h0m0s e ponha `suspend: true`
+# aqui; depois `argocd app sync longhorn-backup-config --prune` (o app roda
+# com prune: false, entao reverter o PR sozinho nao apaga estes objetos).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: longhorn-backuptarget-sync
+  namespace: longhorn-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: longhorn-backuptarget-sync
+  namespace: longhorn-system
+rules:
+  - apiGroups: ["longhorn.io"]
+    resources: ["backuptargets"]
+    resourceNames: ["default"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: longhorn-backuptarget-sync
+  namespace: longhorn-system
+subjects:
+  - kind: ServiceAccount
+    name: longhorn-backuptarget-sync
+    namespace: longhorn-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: longhorn-backuptarget-sync
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: longhorn-backuptarget-sync
+  namespace: longhorn-system
+spec:
+  # 00/06/12/18 UTC. O backup do ai-memory (04:30 UTC) sincroniza o proprio
+  # BackupVolume; este sync so mantem o catalogo remoto fresco.
+  schedule: "0 */6 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: longhorn-backuptarget-sync
+        spec:
+          serviceAccountName: longhorn-backuptarget-sync
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: sync
+              # Mesma imagem/digest do backup do Minecraft (card M8a): kubectl
+              # + sh, com variante ARM64.
+              image: alpine/k8s:1.33.1@sha256:7f8133af0dd210cb5b168f889c5bc77dd65ecc935f3e3cb72d1b98ff96bfed40
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+                  kubectl -n longhorn-system patch backuptarget default --type=merge \
+                    -p "{\"spec\":{\"syncRequestedAt\":\"$now\"}}"
+                  echo "syncRequestedAt=$now"
+              env:
+                - name: HOME
+                  value: /tmp
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi

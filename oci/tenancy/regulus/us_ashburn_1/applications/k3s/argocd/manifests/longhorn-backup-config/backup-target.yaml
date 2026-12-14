@@ -6,10 +6,19 @@
 # longhorn-oci-backup, materializado pelo bootstrap-longhorn-backup.sh a partir
 # de Lab-IAC/Longhorn OCI Object Storage. Nada disso entra no git.
 #
-# pollInterval 6h: cada poll lista o backupstore inteiro (~90 requisicoes com
-# 15 backup-volumes). Em 5 min seriam ~778 mil req/mes contra 50 mil gratis
-# (parecer t_785ee072). O restore no rebuild forca a sincronizacao com
-# spec.syncRequestedAt (deploy.sh), entao nao depende do timer.
+# pollInterval 0s: nenhum timer em memoria (t_de724076 / t_5b159b89).
+# No longhorn-manager v1.12.1 (igual em v1.12.2 e v1.13.1) o reconcile() sai em
+# `!isResponsible` ANTES do stopTimer: o manager que perde a posse do
+# BackupTarget fica com o BackupStoreTimer antigo vivo para sempre, e mudar o
+# pollInterval aqui nao o alcanca. Foi assim que um timer de 5m da era S3
+# sobreviveu no manager da danebola e gerou ~160 req OCI a cada 5 min
+# (1,38 M/mes contra 50 mil gratis), com pollInterval 6h declarado.
+#
+# A cadencia de 6h vem do CronJob longhorn-backuptarget-sync
+# (backup-target-sync.yaml), que so atualiza spec.syncRequestedAt. Cada sync
+# lista o backupstore inteiro (~160 req com 16 backup-volumes): 4/dia ~= 19 mil
+# req/mes. O restore no rebuild forca o sync pelo deploy.sh. Nao reponha um
+# pollInterval > 0 sem reiniciar, um por vez, os managers que ja foram owner.
 apiVersion: longhorn.io/v1beta2
 kind: BackupTarget
 metadata:
@@ -18,4 +27,4 @@ metadata:
 spec:
   backupTargetURL: s3://lab-longhorn-backup@us-ashburn-1/
   credentialSecret: longhorn-oci-backup
-  pollInterval: 6h0m0s
+  pollInterval: 0s
