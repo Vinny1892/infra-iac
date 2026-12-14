@@ -5,11 +5,12 @@
 # O que fica aberto, e por que:
 # - entrada so do Traefik (o unico caminho publico) e do pod do backup (o
 #   CronJob chama ai-memory.ai-memory.svc:49374);
-# - saida, so para os pods app=ai-memory e app=ai-memory-backup: CoreDNS,
-#   internet em 80/443 (LLM OpenAI/Gemini e o S3 do backup) e, no backup, o
-#   servidor. Faixas privadas, CGNAT e link-local (169.254.169.254, metadata
-#   da OCI) ficam de fora. Pod novo no namespace (debug, sidecar) nasce sem
-#   rede nenhuma ate ganhar allow explicito.
+# - saida: o servidor (app=ai-memory) fala com CoreDNS e internet em 80/443
+#   (LLM OpenAI/Gemini); o backup (app=ai-memory-backup) so com CoreDNS e o
+#   servidor. O backup nao sai mais para a internet: o tar fica no PVC e quem
+#   leva para a OCI e o RecurringJob do Longhorn. Faixas privadas, CGNAT e
+#   link-local (169.254.169.254, metadata da OCI) ficam de fora. Pod novo no
+#   namespace (debug, sidecar) nasce sem rede nenhuma ate ganhar allow explicito.
 #
 # Limite conhecido: NetworkPolicy nao filtra o trafego do pod para o proprio
 # node (kube-router aceita); a protecao contra o host e o PSA/securityContext.
@@ -60,10 +61,8 @@ metadata:
   namespace: ai-memory
 spec:
   podSelector:
-    matchExpressions:
-      - key: app
-        operator: In
-        values: ["ai-memory", "ai-memory-backup"]
+    matchLabels:
+      app: ai-memory
   policyTypes:
     - Egress
   egress:
@@ -106,6 +105,18 @@ spec:
   policyTypes:
     - Egress
   egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
     - to:
         - podSelector:
             matchLabels:

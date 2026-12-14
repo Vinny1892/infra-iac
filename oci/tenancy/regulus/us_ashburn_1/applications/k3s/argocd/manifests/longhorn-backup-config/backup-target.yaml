@@ -1,12 +1,21 @@
-# O chart v1.7 cria o BackupTarget inicial, mas seus defaultSettings nao
-# atualizam a credencial depois da instalacao. Este CR e a fonte GitOps
-# explicita; o Secret referenciado e criado fora do Git pelo bootstrap.
+# O chart cria o BackupTarget inicial, mas seus defaultSettings nao atualizam
+# a credencial depois da instalacao. Este CR e a fonte GitOps explicita.
+#
+# Destino: OCI Object Storage pelo endpoint S3-compat (path-style). O endpoint,
+# que carrega o namespace da tenancy, e a Customer Secret Key ficam no Secret
+# longhorn-oci-backup, materializado pelo bootstrap-longhorn-backup.sh a partir
+# de Lab-IAC/Longhorn OCI Object Storage. Nada disso entra no git.
+#
+# pollInterval 6h: cada poll lista o backupstore inteiro (~90 requisicoes com
+# 15 backup-volumes). Em 5 min seriam ~778 mil req/mes contra 50 mil gratis
+# (parecer t_785ee072). O restore no rebuild forca a sincronizacao com
+# spec.syncRequestedAt (deploy.sh), entao nao depende do timer.
 apiVersion: longhorn.io/v1beta2
 kind: BackupTarget
 metadata:
   name: default
   namespace: longhorn-system
 spec:
-  backupTargetURL: s3://backup-longhorn-k3s@us-east-1/
-  credentialSecret: longhorn-aws-backup
-  pollInterval: 5m0s
+  backupTargetURL: s3://lab-longhorn-backup@us-ashburn-1/
+  credentialSecret: longhorn-oci-backup
+  pollInterval: 6h0m0s
