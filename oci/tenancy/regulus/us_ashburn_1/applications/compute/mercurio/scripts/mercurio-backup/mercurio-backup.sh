@@ -332,14 +332,14 @@ gpg_secret_home() {
   gpg_pub_home "$home"
   "$OP_BIN" read "$KEY_ITEM/private_key" |
     GNUPGHOME=$home "$GPG_BIN" --batch --quiet --pinentry-mode loopback \
-      --passphrase-fd 3 --import 3< <("$OP_BIN" read "$KEY_ITEM/passphrase") 2>/dev/null ||
+      --passphrase-fd 3 --import 3< <("$OP_BIN" read "$KEY_ITEM/passphrase") ||
     die "importar a chave privada de $KEY_ITEM falhou"
 }
 
 decrypt_to() {
   local home=$1 enc=$2
   GNUPGHOME=$home "$GPG_BIN" --batch --quiet --no-tty --pinentry-mode loopback \
-    --passphrase-fd 3 --decrypt "$enc" 3< <("$OP_BIN" read "$KEY_ITEM/passphrase") 2>/dev/null
+    --passphrase-fd 3 --decrypt "$enc" 3< <("$OP_BIN" read "$KEY_ITEM/passphrase")
 }
 
 cmd_verify() {
