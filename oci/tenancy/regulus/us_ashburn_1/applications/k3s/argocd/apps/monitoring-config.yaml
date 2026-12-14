@@ -19,6 +19,15 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: monitoring
+  # A CRD do VMRule preenche `record: ""` em toda regra de alerta. O campo
+  # nao existe no git (regra de alerta nao tem record), entao o app ficava
+  # OutOfSync logo depois de um sync bem-sucedido — e o ArgoCDAppOutOfSync
+  # dispararia contra a propria regra que o criou.
+  ignoreDifferences:
+    - group: operator.victoriametrics.com
+      kind: VMRule
+      jqPathExpressions:
+        - .spec.groups[].rules[].record
   syncPolicy:
     automated:
       prune: true
