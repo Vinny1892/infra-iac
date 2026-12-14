@@ -132,12 +132,23 @@ configure_pod_forward() {
   # continua avaliando e REJEITANDO o que a NetworkPolicy proibe antes de o
   # pacote chegar aqui. So pacotes de pod que vem da bridge local (cni0) ou do
   # tunel (flannel-wg) — trafego de fora com origem forjada nao casa.
-  local pod_cidr="10.42.0.0/16" comment="k3s-pod-forward-before-oci-reject"
+  #
+  # E SO para destino que era um Service (--ctorigdst = ClusterIP antes do
+  # DNAT). A janela antes do 1o sync do kube-router existe em qualquer k3s;
+  # aqui ela fica aberta so para Service (API, DNS, longhorn-backend — o que um
+  # pod usa ao subir). Internet e IP direto continuam no REJECT ate o sync, o
+  # que preserva o default-deny (ex.: honeypot) nessa janela. A 1a versao
+  # (comentario k3s-pod-forward-before-oci-reject, sem --ctorigdst) aceitava
+  # todo destino; ela e removida abaixo.
+  local pod_cidr="10.42.0.0/16" svc_cidr="10.43.0.0/16"
+  local comment="k3s-pod-to-svc-before-oci-reject" legacy="k3s-pod-forward-before-oci-reject"
   local ifc reject_pos router_pos accept_pos
+  local -a match=(-s "$pod_cidr" -m conntrack --ctorigdst "$svc_cidr" -m comment --comment "$comment" -j ACCEPT)
 
   # Idempotente e auto-corretivo de posicao: remove e reinsere.
   for ifc in cni0 flannel-wg; do
-    while iptables -D FORWARD -i "$ifc" -s "$pod_cidr" -m comment --comment "$comment" -j ACCEPT 2>/dev/null; do :; done
+    while iptables -D FORWARD -i "$ifc" "${match[@]}" 2>/dev/null; do :; done
+    while iptables -D FORWARD -i "$ifc" -s "$pod_cidr" -m comment --comment "$legacy" -j ACCEPT 2>/dev/null; do :; done
   done
 
   reject_pos=$(iptables -L FORWARD -n --line-numbers | awk '$2=="REJECT" && /icmp-host-prohibited/ {print $1; exit}')
@@ -148,7 +159,7 @@ configure_pod_forward() {
   fi
 
   for ifc in flannel-wg cni0; do
-    iptables -I FORWARD "$reject_pos" -i "$ifc" -s "$pod_cidr" -m comment --comment "$comment" -j ACCEPT
+    iptables -I FORWARD "$reject_pos" -i "$ifc" "${match[@]}"
   done
 
   # Guarda: se o kube-router ja estiver ativo, o ACCEPT tem de ficar DEPOIS do
@@ -157,14 +168,14 @@ configure_pod_forward() {
   accept_pos=$(iptables -L FORWARD -n --line-numbers | awk -v c="$comment" '$0 ~ c {print $1; exit}')
   if [ -n "$router_pos" ] && [ "$accept_pos" -le "$router_pos" ]; then
     for ifc in cni0 flannel-wg; do
-      iptables -D FORWARD -i "$ifc" -s "$pod_cidr" -m comment --comment "$comment" -j ACCEPT 2>/dev/null || true
+      iptables -D FORWARD -i "$ifc" "${match[@]}" 2>/dev/null || true
     done
     echo "ERROR: ACCEPT de pod ficaria antes do KUBE-ROUTER-FORWARD ($accept_pos <= $router_pos); revertido."
     exit 1
   fi
 
   netfilter-persistent save >/dev/null
-  echo "  FORWARD: trafego de pod aceito antes do REJECT da OCI (posicao $accept_pos; kube-router em ${router_pos:-ausente})."
+  echo "  FORWARD: trafego de pod para Service aceito antes do REJECT da OCI (posicao $accept_pos; kube-router em ${router_pos:-ausente})."
 }
 
 wait_for_device() {
