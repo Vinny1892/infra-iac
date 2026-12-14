@@ -334,12 +334,35 @@ gpg_secret_home() {
     GNUPGHOME=$home "$GPG_BIN" --batch --quiet --pinentry-mode loopback \
       --passphrase-fd 3 --import 3< <("$OP_BIN" read "$KEY_ITEM/passphrase") ||
     die "importar a chave privada de $KEY_ITEM falhou"
+  key_selftest "$home"
 }
 
 decrypt_to() {
   local home=$1 enc=$2
-  GNUPGHOME=$home "$GPG_BIN" --batch --quiet --no-tty --pinentry-mode loopback \
+  GNUPGHOME=$home timeout "${GPG_TIMEOUT:-600}" "$GPG_BIN" --batch --quiet --no-tty \
+    --pinentry-mode loopback \
     --passphrase-fd 3 --decrypt "$enc" 3< <("$OP_BIN" read "$KEY_ITEM/passphrase")
+}
+
+# Prova que a chave importada decifra, antes de mexer no objeto real.
+# Tambem forca a conversao da chave: o `--import --batch` guarda a chave no
+# formato OpenPGP e so converte no primeiro uso. No gnupg 2.4.8 (runner
+# ubuntu-26.04), esse primeiro uso com loopback falha com "Bad passphrase" e
+# o segundo funciona; no 2.4.4 do mercurio, o primeiro ja funciona. Por isso
+# sao duas tentativas. O timeout cobre a passphrase errada: com loopback, o
+# 2.4.4 fica esperando para sempre.
+key_selftest() {
+  local home=$1 i got
+  printf 'mercurio-backup-canario\n' |
+    GNUPGHOME=$home "$GPG_BIN" --batch --quiet --trust-model always \
+      --recipient "$KEY_FPR" --encrypt --output "$home/canary.gpg" ||
+    die "cifrar o canario falhou"
+  for i in 1 2; do
+    got=$(GPG_TIMEOUT=${MERCURIO_BACKUP_SELFTEST_TIMEOUT:-60} decrypt_to "$home" "$home/canary.gpg" 2>/dev/null) || true
+    [[ $got == mercurio-backup-canario ]] && return 0
+    log "chave privada nao decifrou o canario (tentativa $i)"
+  done
+  die "a chave privada de $KEY_ITEM nao decifra mensagens para $KEY_FPR (passphrase?)"
 }
 
 cmd_verify() {

@@ -296,6 +296,18 @@ func TestMercurioBackupDetectsSilentNoOverwrite(t *testing.T) {
 	assert.NotContains(t, out, "OK: daily/")
 }
 
+// Passphrase errada: o verify para no canario, com erro claro, sem extrair
+// nada e sem travar (o gnupg 2.4.4 com loopback espera para sempre).
+func TestMercurioBackupVerifyFailsOnWrongPassphrase(t *testing.T) {
+	e := newMercurioBackupEnv(t)
+	out, err := e.run(t, nil, "backup")
+	require.NoError(t, err, out)
+	out, err = e.run(t, []string{"TEST_PASSPHRASE=errada", "MERCURIO_BACKUP_SELFTEST_TIMEOUT=5"}, "verify")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "nao decifra mensagens")
+	assert.NotContains(t, out, "decifrando e extraindo")
+}
+
 func TestMercurioBackupIsIdempotentPerDayAndWeekly(t *testing.T) {
 	e := newMercurioBackupEnv(t)
 	out, err := e.run(t, nil, "backup")
