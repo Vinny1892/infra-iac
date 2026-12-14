@@ -24,6 +24,8 @@ grep -q 'REGULUS_SSH_HOST_KEY_SHA256' "$DEPLOY" || fail "fingerprint da regulus 
 grep -q 'DANEBOLA_SSH_HOST_KEY_SHA256' "$DEPLOY" || fail "fingerprint da danebola nao e exigida"
 grep -q 'StrictHostKeyChecking=yes' "$GET_KUBECONFIG" || fail "get-kubeconfig nao exige host key conhecida"
 grep -q 'REGULUS_SSH_HOST_KEY_SHA256' "$GET_KUBECONFIG" || fail "get-kubeconfig nao exige fingerprint"
+grep -qF '=~ ^SHA256:[A-Za-z0-9+/]+={0,2}$' "$GET_KUBECONFIG" || fail "get-kubeconfig nao valida o formato do fingerprint"
+grep -q 'for attempt in 1 2 3 4 5' "$DEPLOY" || fail "ssh-keyscan do deploy sem retry"
 grep -q 'StrictHostKeyChecking=yes' "$MERCURIO" || fail "teste local do mercurio nao fixa host key"
 
 if grep -R -n -F "K3S_TOKEN='" "$OCI"; then
@@ -47,6 +49,46 @@ fi
 
 grep -q -- '--write-kubeconfig-mode 600' "$INSTALL" || fail "instalador nao gera kubeconfig 600"
 grep -q 'chmod 600 /etc/rancher/k3s/k3s.yaml' "$CONFIGURE" || fail "modo idempotente nao corrige kubeconfig"
+
+# O K3s reescreve o k3s.yaml e reaplica o modo de --write-kubeconfig-mode em
+# todo start do server (pkg/server/server.go writeKubeConfig). O chmod sozinho
+# volta a 644 no proximo restart: a flag no ExecStart tem de virar 600.
+pin_fn=$(sed -n '/^pin_k3s_kubeconfig_mode() {/,/^}/p' "$CONFIGURE")
+[ -n "$pin_fn" ] || fail "configure nao fixa --write-kubeconfig-mode no k3s.service"
+grep -q 'pin_k3s_kubeconfig_mode$' "$CONFIGURE" || fail "configure nao chama pin_k3s_kubeconfig_mode"
+pin_tmp=$(mktemp -d)
+trap 'rm -rf "$pin_tmp"' EXIT
+(
+  systemctl() { echo "$*" >> "$pin_tmp/calls"; }
+  eval "$pin_fn"
+  # Formato real do get.k3s.io: um argumento por linha, entre aspas simples.
+  printf '%s\n' '[Service]' 'ExecStart=/usr/local/bin/k3s \' '    server \' \
+    "	'--write-kubeconfig-mode' \\" "	'644' \\" "	'--disable=traefik' \\" > "$pin_tmp/installer.service"
+  printf '%s\n' 'ExecStart=/usr/local/bin/k3s server --write-kubeconfig-mode=0644 --disable=traefik' > "$pin_tmp/inline.service"
+  printf '%s\n' 'ExecStart=/usr/local/bin/k3s server --write-kubeconfig-mode 600' > "$pin_tmp/already.service"
+  for f in installer inline already; do
+    K3S_UNIT="$pin_tmp/$f.service" pin_k3s_kubeconfig_mode > /dev/null
+  done
+  K3S_UNIT="$pin_tmp/missing.service" pin_k3s_kubeconfig_mode > /dev/null
+) || fail "pin_k3s_kubeconfig_mode falhou nas fixtures"
+grep -q "'600' \\\\" "$pin_tmp/installer.service" || fail "pin nao corrige o formato multilinha do instalador"
+grep -q -- '--write-kubeconfig-mode=600 ' "$pin_tmp/inline.service" || fail "pin nao corrige a flag inline"
+if grep -q '644' "$pin_tmp/installer.service" "$pin_tmp/inline.service"; then fail "pin deixou 644 no ExecStart"; fi
+[ "$(grep -c daemon-reload "$pin_tmp/calls")" = 2 ] || fail "pin deve dar daemon-reload so quando alterar a unit"
+if grep -q restart "$pin_tmp/calls"; then fail "pin nao deve reiniciar o k3s"; fi
+grep -q 'systemctl show -p ExecStart k3s' "$DEPLOY" || fail "baseline nao confere o modo no ExecStart do k3s"
+
+# Baseline: a expressao reprova qualquer modo diferente de 600 no ExecStart.
+mode_check=$(sed -n 's/^  local exec_mode_check="\(.*\)"$/\1/p' "$DEPLOY" | sed 's/\\"/"/g; s/\\\$/$/g')
+[ -n "$mode_check" ] || fail "deploy nao define exec_mode_check"
+for case in "ok:argv[]=/usr/local/bin/k3s server --write-kubeconfig-mode 600 --disable=traefik" \
+            "ok:argv[]=/usr/local/bin/k3s server --disable=traefik" \
+            "bad:argv[]=/usr/local/bin/k3s server --write-kubeconfig-mode 644 --disable=traefik" \
+            "bad:argv[]=/usr/local/bin/k3s server --write-kubeconfig-mode=0644"; do
+  want=${case%%:*}; argv=${case#*:}
+  if (systemctl() { printf 'ExecStart={ path=/usr/local/bin/k3s ; %s ; }\n' "$argv"; }; eval "$mode_check"); then got=ok; else got=bad; fi
+  [ "$got" = "$want" ] || fail "exec_mode_check deu $got para: $argv"
+done
 grep -q "stat -c '%a'.*/etc/rancher/k3s/k3s.yaml" "$DEPLOY" || fail "modo idempotente nao verifica kubeconfig"
 grep -q 'systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer' "$CONFIGURE" || \
   fail "modo idempotente nao religa atualizacoes automaticas"

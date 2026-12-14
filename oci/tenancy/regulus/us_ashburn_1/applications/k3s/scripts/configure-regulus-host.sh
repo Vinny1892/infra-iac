@@ -73,6 +73,26 @@ configure_security_updates() {
   echo "  unattended-upgrades e timers apt religados."
 }
 
+# O chmod do secure_kubeconfig sozinho nao persiste: o K3s reescreve o k3s.yaml
+# e reaplica o modo de --write-kubeconfig-mode em todo start do server
+# (pkg/server/server.go, writeKubeConfig), e o k3s.service da vm-regulus veio
+# do user_data com 644. A flag vence o config.yaml, entao a correcao e no
+# proprio ExecStart. Cobre o formato do get.k3s.io (um argumento por linha,
+# entre aspas simples) e a forma inline `--write-kubeconfig-mode[ =]644`.
+# So daemon-reload: o modo novo vale no proximo start, e o chmod abaixo cobre
+# o arquivo atual. Sem restart do k3s. Na danebola (agent) a unit nao existe.
+pin_k3s_kubeconfig_mode() {
+  local unit="${K3S_UNIT:-/etc/systemd/system/k3s.service}"
+  local flag_re="(--write-kubeconfig-mode'?([[:space:]]|\\\\|=)+'?)0?644"
+
+  [ -f "$unit" ] || return 0
+  if grep -qzE -- "$flag_re" "$unit"; then
+    sed -z -E -i "s/$flag_re/\\1600/g" "$unit"
+    systemctl daemon-reload
+    echo "  k3s.service: --write-kubeconfig-mode 600 (antes 644)."
+  fi
+}
+
 secure_kubeconfig() {
   if [ -e /etc/rancher/k3s/k3s.yaml ]; then
     chmod 600 /etc/rancher/k3s/k3s.yaml
@@ -205,6 +225,7 @@ configure_longhorn_volume() {
 install_ssh_key
 configure_application_firewall
 configure_longhorn_volume
+pin_k3s_kubeconfig_mode
 secure_kubeconfig
 configure_security_updates
 

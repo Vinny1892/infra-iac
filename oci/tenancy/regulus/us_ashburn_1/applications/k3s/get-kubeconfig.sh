@@ -22,6 +22,10 @@ OCI_UNIT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 SSH_USER="ubuntu"
 REGULUS_SSH_HOST_KEY_SHA256="${REGULUS_SSH_HOST_KEY_SHA256:?Obtenha o fingerprint via console/Bastion; veja docs/OCI-SSH-HOST-KEYS.md}"
+if [[ ! "$REGULUS_SSH_HOST_KEY_SHA256" =~ ^SHA256:[A-Za-z0-9+/]+={0,2}$ ]]; then
+  echo "ERROR: REGULUS_SSH_HOST_KEY_SHA256 invalido (esperado SHA256:<base64>); veja docs/OCI-SSH-HOST-KEYS.md." >&2
+  exit 1
+fi
 KUBECONFIG_PATH="${K3S_OCI_KUBECONFIG:-$HOME/.kube/k3s-oci.yaml}"
 
 # Nunca ~/.ssh/id_ed25519 como fallback (CLAUDE.md): a chave vem do 1Password.

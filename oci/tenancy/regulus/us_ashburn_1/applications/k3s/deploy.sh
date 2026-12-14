@@ -97,8 +97,16 @@ prepare_known_host() {
   fi
 
   candidates=$(mktemp "${TMPDIR:-/tmp}/ssh-host-key-candidates.XXXXXX")
-  for p in 22 "$HARDENED_SSH_PORT"; do
-    ssh-keyscan -T 10 -p "$p" -t ed25519 "$vm_ip" 2>/dev/null >> "$candidates" || true
+  # Retry curto: logo apos o boot o sshd pode ainda nao responder. A validacao
+  # do fingerprint abaixo continua sendo o que decide a confianca.
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    for p in 22 "$HARDENED_SSH_PORT"; do
+      ssh-keyscan -T 10 -p "$p" -t ed25519 "$vm_ip" 2>/dev/null >> "$candidates" || true
+    done
+    [ -s "$candidates" ] && break
+    echo "  ssh-keyscan em $role sem resposta (tentativa $attempt/5)..."
+    sleep 10
   done
 
   while IFS= read -r line; do
@@ -322,9 +330,12 @@ configure_regulus_host() {
 verify_host_baseline() {
   local vm_ip="$1" host_role="$2" port="$3"
   local kubeconfig_check="true"
+  # O stat sozinho e falso verde: o K3s reaplica o modo da flag a cada start.
+  # Reprova se o ExecStart pedir qualquer modo diferente de 600.
+  local exec_mode_check="! systemctl show -p ExecStart k3s | grep -oE -- \"--write-kubeconfig-mode[ =][0-7]+\" | grep -qvE \"[ =]0?600\$\""
 
   if [ "$host_role" = "vm-regulus" ]; then
-    kubeconfig_check="test \"\$(stat -c '%a' /etc/rancher/k3s/k3s.yaml)\" = 600"
+    kubeconfig_check="test \"\$(stat -c '%a' /etc/rancher/k3s/k3s.yaml)\" = 600 && $exec_mode_check"
   fi
   echo "==> Verificando baseline pos-boot em $host_role..."
   ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" \
