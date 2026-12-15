@@ -294,12 +294,16 @@ grafana:
 
 prometheus-node-exporter:
   # Uso real observado: ~1m CPU / 30Mi por node. Rightsizing.
+  # Sem CPU limit de proposito: o scrape dispara os collectors em paralelo numa
+  # rajada curta e, com limit 100m, a cota CFS (10ms por janela de 100ms) era
+  # estourada em ~45% dos periodos (CPUThrottlingHigh firing nos 2 nodes em
+  # 2026-12-14/15). A media continua ~1m; o request garante a fatia no
+  # agendamento e o limit de memoria segue como teto contra vazamento.
   resources:
     requests:
       cpu: 10m
       memory: 32Mi
     limits:
-      cpu: 100m
       memory: 64Mi
 
 kube-state-metrics:
