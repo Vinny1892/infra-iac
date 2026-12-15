@@ -45,6 +45,20 @@ fi
 
 echo "==> atualizacoes automaticas"
 # O runcmd do cloud-init so roda no primeiro boot, entao religar aqui persiste.
+# Antes do enable: janela com Persistent=false e apt em prioridade idle. Com o
+# Persistent=true do Ubuntu, religar os timers dispara na hora o catch-up de
+# meses de patches; foi o que saturou a danebola (1 OCPU) no incidente
+# t_97e86149, e o mercurio tambem tem 1 OCPU e hospeda os agentes.
+for unit in apt-daily apt-daily-upgrade; do
+  mkdir -p "/etc/systemd/system/$unit.timer.d" "/etc/systemd/system/$unit.service.d"
+  printf '%s\n' '[Service]' 'Nice=19' 'IOSchedulingClass=idle' 'CPUWeight=10' 'IOWeight=10' \
+    > "/etc/systemd/system/$unit.service.d/50-throttle.conf"
+done
+printf '%s\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 03:30:00' 'RandomizedDelaySec=30m' 'Persistent=false' \
+  > /etc/systemd/system/apt-daily.timer.d/50-window.conf
+printf '%s\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 06:30:00' 'RandomizedDelaySec=10m' 'Persistent=false' \
+  > /etc/systemd/system/apt-daily-upgrade.timer.d/50-window.conf
+systemctl daemon-reload
 systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
 for unit in unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer; do
   systemctl is-enabled --quiet "$unit" || { echo "ERROR: $unit nao esta enabled."; exit 1; }

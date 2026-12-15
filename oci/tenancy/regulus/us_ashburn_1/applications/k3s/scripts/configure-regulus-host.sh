@@ -65,11 +65,83 @@ configure_application_firewall() {
   echo "  Portas do TeamSpeak 6 liberadas na vm-regulus."
 }
 
+# Janela de patching dos hosts K3s (incidente t_97e86149, 15/12/2026). Religar
+# os timers com o default do Ubuntu (Persistent=true) disparou NA HORA o
+# apt-daily-upgrade nos dois nos ao mesmo tempo: ~200 pacotes represados desde
+# fevereiro, um a um, com o needrestart reiniciando daemons e o postinst do
+# open-iscsi reiniciando o iscsid. A danebola (1 OCPU) foi a load 37 e levou
+# junto o traefik, o longhorn-csi-plugin e o speaker do MetalLB. Por isso:
+#   - Persistent=false: timer atrasado espera a janela, nao recupera no enable;
+#   - janelas de madrugada (UTC) e escalonadas por no: nunca os dois juntos;
+#   - Nice/IO idle e peso baixo de cgroup: o apt nao disputa CPU com os probes;
+#   - blacklist do que derruba storage/no (kernel, open-iscsi, multipath): esses
+#     vao por janela manual com drain, nao pelo unattended-upgrades;
+#   - needrestart nunca reinicia iscsid/multipathd/k3s/containerd;
+#   - sem reboot automatico.
+# PATCH_ETC_DIR existe so para o teste rodar contra um /etc temporario.
+configure_patch_window() {
+  local etc="${PATCH_ETC_DIR:-/etc}" window svc
+  case "${HOST_ROLE:-}" in
+    vm-regulus) window="*-*-* 04:30:00" ;;
+    danebola)   window="*-*-* 05:30:00" ;;
+    *)          window="*-*-* 05:00:00" ;;
+  esac
+  mkdir -p "$etc/systemd/system/apt-daily.timer.d" \
+    "$etc/systemd/system/apt-daily-upgrade.timer.d" \
+    "$etc/apt/apt.conf.d" "$etc/needrestart/conf.d"
+
+  printf '%s\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 03:30:00' \
+    'RandomizedDelaySec=30m' 'Persistent=false' \
+    > "$etc/systemd/system/apt-daily.timer.d/50-k3s-window.conf"
+  printf '%s\n' '[Timer]' 'OnCalendar=' "OnCalendar=$window" \
+    'RandomizedDelaySec=10m' 'Persistent=false' \
+    > "$etc/systemd/system/apt-daily-upgrade.timer.d/50-k3s-window.conf"
+  for svc in apt-daily apt-daily-upgrade; do
+    mkdir -p "$etc/systemd/system/$svc.service.d"
+    printf '%s\n' '[Service]' 'Nice=19' 'IOSchedulingClass=idle' \
+      'CPUWeight=10' 'IOWeight=10' \
+      > "$etc/systemd/system/$svc.service.d/50-k3s-throttle.conf"
+  done
+
+  # Listas do apt.conf se somam entre arquivos: isto acrescenta ao
+  # Package-Blacklist (vazio) do 50unattended-upgrades. Regex ancorada no inicio.
+  printf '%s\n' \
+    'Unattended-Upgrade::Package-Blacklist {' \
+    '    "linux-";' \
+    '    "open-iscsi$";' \
+    '    "libopeniscsiusr$";' \
+    '    "multipath-tools$";' \
+    '    "kpartx$";' \
+    '};' \
+    'Unattended-Upgrade::Automatic-Reboot "false";' \
+    > "$etc/apt/apt.conf.d/52k3s-unattended-upgrades"
+
+  # shellcheck disable=SC2016 # sintaxe Perl do needrestart, literal
+  printf '%s\n' \
+    '$nrconf{override_rc}{qr(^iscsid)} = 0;' \
+    '$nrconf{override_rc}{qr(^open-iscsi)} = 0;' \
+    '$nrconf{override_rc}{qr(^multipathd)} = 0;' \
+    '$nrconf{override_rc}{qr(^k3s)} = 0;' \
+    '$nrconf{override_rc}{qr(^containerd)} = 0;' \
+    > "$etc/needrestart/conf.d/50-k3s.conf"
+
+  # Recarrega ANTES de qualquer enable --now: senao o timer sobe com o
+  # Persistent=true antigo e o catch-up dispara na hora.
+  systemctl daemon-reload
+  echo "  janela de patching: apt-daily 03:30Z, apt-daily-upgrade ${window#*-*-* }Z (Persistent=false)."
+}
+
 configure_security_updates() {
   # O cloud-init para estes units para evitar a corrida do lock do apt. Este
   # script e o ponto idempotente pos-boot: depois que os pacotes terminaram,
-  # devolve ao Ubuntu os timers e o daemon de patching automatico.
+  # devolve ao Ubuntu os timers e o daemon de patching automatico, ja dentro
+  # da janela (configure_patch_window).
+  configure_patch_window
   systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+  if [ "$(systemctl show apt-daily-upgrade.timer -p Persistent --value)" != "no" ]; then
+    echo "ERROR: apt-daily-upgrade.timer ainda com Persistent=yes." >&2
+    return 1
+  fi
   echo "  unattended-upgrades e timers apt religados."
 }
 

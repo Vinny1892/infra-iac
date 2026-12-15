@@ -92,6 +92,54 @@ done
 grep -q "stat -c '%a'.*/etc/rancher/k3s/k3s.yaml" "$DEPLOY" || fail "modo idempotente nao verifica kubeconfig"
 grep -q 'systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer' "$CONFIGURE" || \
   fail "modo idempotente nao religa atualizacoes automaticas"
+# Janela de patching (incidente t_97e86149): religar os timers apt-daily com o
+# Persistent=true do Ubuntu disparou na hora ~10 meses de patches nos DOIS nos
+# ao mesmo tempo e saturou a danebola (1 OCPU, load 37). Teste de comportamento:
+# roda as funcoes reais contra um /etc temporario com systemctl de mentira.
+patch_tmp=$(mktemp -d)
+trap 'rm -rf "$patch_tmp"' EXIT
+for role in vm-regulus danebola; do
+  etc="$patch_tmp/$role"; log="$patch_tmp/$role.calls"
+  (
+    # shellcheck disable=SC2329 # chamado pelas funcoes avaliadas abaixo
+    systemctl() {
+      echo "$*" >> "$log"
+      if [ "$1" = show ]; then echo no; fi
+      return 0
+    }
+    eval "$(sed -n '/^configure_patch_window() {/,/^}/p; /^configure_security_updates() {/,/^}/p' "$CONFIGURE")"
+    PATCH_ETC_DIR="$etc" HOST_ROLE="$role" configure_security_updates >/dev/null
+  ) || fail "configure_security_updates falhou para $role"
+  up="$etc/systemd/system/apt-daily-upgrade.timer.d/50-k3s-window.conf"
+  dl="$etc/systemd/system/apt-daily.timer.d/50-k3s-window.conf"
+  for f in "$up" "$dl"; do
+    [ -f "$f" ] || fail "$role sem drop-in $f"
+    grep -qx 'Persistent=false' "$f" || fail "$role: $f sem Persistent=false (catch-up imediato)"
+    grep -qx 'OnCalendar=' "$f" || fail "$role: $f nao zera o OnCalendar do Ubuntu"
+  done
+  for svc in apt-daily apt-daily-upgrade; do
+    t="$etc/systemd/system/$svc.service.d/50-k3s-throttle.conf"
+    grep -qx 'Nice=19' "$t" || fail "$role: $svc sem Nice=19"
+    grep -qx 'IOSchedulingClass=idle' "$t" || fail "$role: $svc sem IO idle"
+  done
+  bl="$etc/apt/apt.conf.d/52k3s-unattended-upgrades"
+  for pkg in '"linux-";' '"open-iscsi$";' '"libopeniscsiusr$";' '"multipath-tools$";'; do
+    grep -qF "$pkg" "$bl" || fail "$role: blacklist sem $pkg"
+  done
+  grep -qF 'Unattended-Upgrade::Automatic-Reboot "false";' "$bl" || fail "$role: reboot automatico nao desligado"
+  grep -qF 'qr(^iscsid)' "$etc/needrestart/conf.d/50-k3s.conf" || fail "$role: needrestart pode reiniciar o iscsid"
+  # daemon-reload ANTES do enable --now: senao o timer sobe com o Persistent=true antigo
+  reload=$(grep -n '^daemon-reload' "$log" | head -1 | cut -d: -f1)
+  enable=$(grep -n '^enable --now' "$log" | head -1 | cut -d: -f1)
+  [ -n "$reload" ] && [ -n "$enable" ] && [ "$reload" -lt "$enable" ] || \
+    fail "$role: daemon-reload nao precede o enable --now"
+done
+[ "$(grep '^OnCalendar=.' "$patch_tmp/vm-regulus/systemd/system/apt-daily-upgrade.timer.d/50-k3s-window.conf")" != \
+  "$(grep '^OnCalendar=.' "$patch_tmp/danebola/systemd/system/apt-daily-upgrade.timer.d/50-k3s-window.conf")" ] || \
+  fail "regulus e danebola com a mesma janela de upgrade (os dois nos caem juntos)"
+grep -q 'apt-daily-upgrade.timer -p Persistent' "$DEPLOY" || \
+  fail "verify_host_baseline nao confere Persistent=no do apt-daily-upgrade.timer"
+
 grep -q 'systemctl is-enabled unattended-upgrades.service' "$DEPLOY" || \
   fail "modo idempotente nao verifica unattended-upgrades"
 grep -q 'systemctl is-active unattended-upgrades.service' "$DEPLOY" || \
@@ -124,6 +172,12 @@ fi
 
 grep -q 'systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer' "$MERCURIO" || \
   fail "mercurio nao religa atualizacoes automaticas"
+mer_reload=$(grep -n '^systemctl daemon-reload' "$MERCURIO" | head -1 | cut -d: -f1)
+mer_enable=$(grep -n '^systemctl enable --now unattended-upgrades' "$MERCURIO" | head -1 | cut -d: -f1)
+[ -n "$mer_reload" ] && [ "$mer_reload" -lt "$mer_enable" ] || \
+  fail "mercurio religa os timers sem daemon-reload da janela antes"
+[ "$(grep -c "'Persistent=false'" "$MERCURIO")" -ge 2 ] || \
+  fail "mercurio religa os timers apt com Persistent=true (catch-up imediato)"
 # shellcheck disable=SC2016 # o $unit e literal do script verificado
 grep -q -F 'systemctl is-enabled --quiet "$unit"' "$MERCURIO" || \
   fail "mercurio nao verifica is-enabled das atualizacoes automaticas"

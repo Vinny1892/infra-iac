@@ -346,7 +346,7 @@ verify_host_baseline() {
   fi
   echo "==> Verificando baseline pos-boot em $host_role..."
   ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" \
-    "sudo sh -c '$kubeconfig_check' && systemctl is-enabled unattended-upgrades.service && systemctl is-enabled apt-daily.timer && systemctl is-enabled apt-daily-upgrade.timer && systemctl is-active unattended-upgrades.service && systemctl is-active apt-daily.timer && systemctl is-active apt-daily-upgrade.timer"
+    "sudo sh -c '$kubeconfig_check' && systemctl is-enabled unattended-upgrades.service && systemctl is-enabled apt-daily.timer && systemctl is-enabled apt-daily-upgrade.timer && systemctl is-active unattended-upgrades.service && systemctl is-active apt-daily.timer && systemctl is-active apt-daily-upgrade.timer && test \"\$(systemctl show apt-daily-upgrade.timer -p Persistent --value)\" = no && test -f /etc/apt/apt.conf.d/52k3s-unattended-upgrades"
   if [ "$host_role" = "vm-regulus" ]; then
     echo "  kubeconfig: $(ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" "sudo stat -c '%a' /etc/rancher/k3s/k3s.yaml")"
   fi
