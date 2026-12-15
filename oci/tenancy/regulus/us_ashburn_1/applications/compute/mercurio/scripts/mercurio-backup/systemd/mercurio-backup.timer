@@ -1,0 +1,10 @@
+[Unit]
+Description=Backup diario do mercurio no OCI
+
+[Timer]
+OnCalendar=*-*-* 04:17:00 UTC
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
