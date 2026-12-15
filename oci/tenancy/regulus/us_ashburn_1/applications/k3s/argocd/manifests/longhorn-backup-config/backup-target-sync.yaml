@@ -9,8 +9,19 @@
 # RBAC minimo: get/patch somente no CR `default`. Sem list, sem create, sem
 # acesso a outros CRs do Longhorn.
 #
-# Cadencia 24h: decisao Vinicius 2026-12-14 (t_5b159b89), meta <= ~52 mil
-# req/mes somando o GC diario do backup do ai-memory e o Minecraft.
+# Cadencia 24h: decisao Vinicius 2026-12-14 (t_5b159b89).
+#
+# Teto de requests OCI do bucket lab-longhorn-backup (decisao Athena
+# 2026-12-15, t_31ece40c, opcao B; medicao em t_538fb7c6):
+#   - teto operacional: <= 57 mil req/mes (sync 24h + backups)
+#   - alarme duro:         72 mil req/mes
+# Decomposicao medida:
+#   - este sync:            ~161 req/tick (1 tick/dia, ~4,8 mil/mes)
+#   - backup do ai-memory:  1,1-1,25 mil req/dia (diario, retain=3, com GC)
+#   - Minecraft:            ~480 req/backup
+# Acima da franquia de 50 mil o custo e ~US$0,002/mes; o teto existe para
+# pegar regressao (timer orfao de 5m = ~1,4 mi req/mes), nao para economizar.
+# Nao reduzir o RPO de 24h do ai-memory para caber no teto (opcao A vetada).
 #
 # Rollback: PR que volte pollInterval para 6h0m0s e ponha `suspend: true`
 # aqui; depois `argocd app sync longhorn-backup-config --prune` (o app roda
