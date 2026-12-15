@@ -484,8 +484,13 @@ Secret `longhorn-oci-backup`; nunca cria usuário nem chave.
   entra em backup por grupo dedicado, com labels no PVC
   (`recurring-job.longhorn.io/source: enabled` +
   `recurring-job-group.longhorn.io/<grupo>: enabled`). É assim que o
-  `ai-memory-backups` vai para a OCI sem chave própria (trim 04:20, backup
-  04:30, `retain: 3`).
+  `ai-memory-backups-16mi` vai para a OCI sem chave própria (trim 04:20, backup
+  04:30, `retain: 3`). O PVC usa a SC `longhorn-backup-16mi`
+  (`backupBlockSize: 16Mi`): o GC do backupstore faz ~N+257 List por delete,
+  com N = blocos do BackupVolume, e bloco maior corta N ~8x. O tamanho de
+  bloco é imutável; trocar exige PVC/BV novos. O PVC antigo `ai-memory-backups`
+  (2 MiB) ficou congelado no grupo inerte `ai-memory-frozen`, sem backup nem
+  GC, até o card destrutivo t_dbb51f73 (t_003d1b37).
 - O Secret antigo `longhorn-aws-backup` (chave AWS) continua no cluster até o
   desligamento do S3 (`t_0ebc3c63`), só para rollback: reverter o PR do
   `BackupTarget` volta para o S3 sem chave nova.

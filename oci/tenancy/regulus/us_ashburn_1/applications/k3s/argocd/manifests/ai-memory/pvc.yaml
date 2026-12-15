@@ -18,6 +18,35 @@ kind: PersistentVolumeClaim
 metadata:
   name: ai-memory-backups
   namespace: ai-memory
+  # CONGELADO (P1, t_a8024818): volume antigo, bloco de 2 MiB. Saiu do grupo
+  # ai-memory-backup, entao nao tem mais backup nem GC no BackupVolume dele (o
+  # GC era o walk de ~1k List/dia). O BV fica com os 3 ultimos backups como
+  # historico e o volume com os 7 ultimos tars. Apagar PVC/volume/BV e
+  # destrutivo: card t_dbb51f73.
+  #
+  # Com `source` habilitado o Longhorn espelha os labels do PVC no volume. Um
+  # volume sem nenhum grupo cai no `default`; o grupo `ai-memory-frozen` e
+  # inerte (nenhum RecurringJob o usa) e existe so para impedir isso.
+  labels:
+    recurring-job.longhorn.io/source: enabled
+    recurring-job-group.longhorn.io/ai-memory-frozen: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  storageClassName: longhorn
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ai-memory-backups-16mi
+  namespace: ai-memory
+  # Destino dos tars diarios desde o P1 (t_a8024818): SC com backupBlockSize
+  # 16 MiB (longhorn-backup-config/storageclass-backup-16mi.yaml).
   # Com `source` habilitado, o Longhorn copia os labels de recurring job do PVC
   # para o volume (e remove os outros, inclusive o grupo `default`). O grupo
   # ai-memory-backup tem so os RecurringJobs de trim + backup do ai-memory.
@@ -27,7 +56,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-options: Prune=false
 spec:
-  storageClassName: longhorn
+  storageClassName: longhorn-backup-16mi
   accessModes:
     - ReadWriteOnce
   resources:

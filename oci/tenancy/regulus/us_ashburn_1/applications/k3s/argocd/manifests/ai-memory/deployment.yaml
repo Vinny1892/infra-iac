@@ -113,7 +113,7 @@ spec:
             claimName: ai-memory-data
         - name: backups
           persistentVolumeClaim:
-            claimName: ai-memory-backups
+            claimName: ai-memory-backups-16mi
         - name: config
           configMap:
             name: ai-memory-config
