@@ -243,9 +243,11 @@ prove_admin_path() {
   open_tunnel "$bastion_id" "$private_ip" 62222 "$LOCAL_SSH_PORT"
   open_tunnel "$bastion_id" "$private_ip" 6443 "$LOCAL_API_PORT"
 
-  # SSH proprio, sem o get-kubeconfig.sh (que desliga a checagem de host key):
-  # known_hosts temporario com accept-new, so a chave do operador (ou a do
-  # Mercurio, se a VM foi criada pelo deploy automatizado).
+  # SSH proprio, sem o get-kubeconfig.sh (que exige o fingerprint em
+  # REGULUS_SSH_HOST_KEY_SHA256): known_hosts temporario com accept-new, so a
+  # chave do operador (ou a do Mercurio, se a VM foi criada pelo deploy
+  # automatizado). `sudo cat`: o k3s.yaml e 600 (root) desde o hardening do
+  # bootstrap; `cat` como ubuntu falharia e a prova abortaria o apply.
   local key_ref="op://Personal/Pessoal/private key?ssh-format=openssh"
   [[ "${K3S_USE_MERCURIO_KEY:-false}" == "true" ]] && key_ref="op://Lab-IAC/Mercurio SSH/private key"
   op read --out-file "$WORK_DIR/vm_key" --file-mode 0600 --force "$key_ref" >/dev/null \
@@ -253,7 +255,7 @@ prove_admin_path() {
   log "Prova: SSH + kubectl pelo tunel (kubeconfig temporario)"
   ssh -i "$WORK_DIR/vm_key" -p "$LOCAL_SSH_PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
       -o UserKnownHostsFile="$WORK_DIR/known_hosts" -o LogLevel=ERROR -o ConnectTimeout=15 \
-      ubuntu@127.0.0.1 "cat /etc/rancher/k3s/k3s.yaml" >"$WORK_DIR/k3s.yaml" 2>"$WORK_DIR/kube.log" \
+      ubuntu@127.0.0.1 "sudo cat /etc/rancher/k3s/k3s.yaml" >"$WORK_DIR/k3s.yaml" 2>"$WORK_DIR/kube.log" \
     || { mask <"$WORK_DIR/kube.log" >&2; die "SSH pelo Bastion falhou — NAO feche a security list"; }
   grep -q 'https://127.0.0.1:6443' "$WORK_DIR/k3s.yaml" || die "k3s.yaml lido pelo tunel sem o server esperado"
   sed "s#https://127.0.0.1:6443#https://127.0.0.1:$LOCAL_API_PORT#g" "$WORK_DIR/k3s.yaml" >"$WORK_DIR/kubeconfig"

@@ -65,6 +65,113 @@ configure_application_firewall() {
   echo "  Portas do TeamSpeak 6 liberadas na vm-regulus."
 }
 
+# Janela de patching dos hosts K3s (incidente t_97e86149, 15/12/2026). Religar
+# os timers com o default do Ubuntu (Persistent=true) disparou NA HORA o
+# apt-daily-upgrade nos dois nos ao mesmo tempo: ~200 pacotes represados desde
+# fevereiro, um a um, com o needrestart reiniciando daemons e o postinst do
+# open-iscsi reiniciando o iscsid. A danebola (1 OCPU) foi a load 37 e levou
+# junto o traefik, o longhorn-csi-plugin e o speaker do MetalLB. Por isso:
+#   - Persistent=false: timer atrasado espera a janela, nao recupera no enable;
+#   - janelas de madrugada (UTC) e escalonadas por no: nunca os dois juntos;
+#   - Nice/IO idle e peso baixo de cgroup: o apt nao disputa CPU com os probes;
+#   - blacklist do que derruba storage/no (kernel, open-iscsi, multipath): esses
+#     vao por janela manual com drain, nao pelo unattended-upgrades;
+#   - needrestart nunca reinicia iscsid/multipathd/k3s/containerd;
+#   - sem reboot automatico.
+# PATCH_ETC_DIR existe so para o teste rodar contra um /etc temporario.
+configure_patch_window() {
+  local etc="${PATCH_ETC_DIR:-/etc}" window svc
+  case "${HOST_ROLE:-}" in
+    vm-regulus) window="*-*-* 04:30:00" ;;
+    danebola)   window="*-*-* 05:30:00" ;;
+    *)          window="*-*-* 05:00:00" ;;
+  esac
+  mkdir -p "$etc/systemd/system/apt-daily.timer.d" \
+    "$etc/systemd/system/apt-daily-upgrade.timer.d" \
+    "$etc/apt/apt.conf.d" "$etc/needrestart/conf.d"
+
+  printf '%s\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 03:30:00' \
+    'RandomizedDelaySec=30m' 'Persistent=false' \
+    > "$etc/systemd/system/apt-daily.timer.d/50-k3s-window.conf"
+  printf '%s\n' '[Timer]' 'OnCalendar=' "OnCalendar=$window" \
+    'RandomizedDelaySec=10m' 'Persistent=false' \
+    > "$etc/systemd/system/apt-daily-upgrade.timer.d/50-k3s-window.conf"
+  for svc in apt-daily apt-daily-upgrade; do
+    mkdir -p "$etc/systemd/system/$svc.service.d"
+    printf '%s\n' '[Service]' 'Nice=19' 'IOSchedulingClass=idle' \
+      'CPUWeight=10' 'IOWeight=10' \
+      > "$etc/systemd/system/$svc.service.d/50-k3s-throttle.conf"
+  done
+
+  # Listas do apt.conf se somam entre arquivos: isto acrescenta ao
+  # Package-Blacklist (vazio) do 50unattended-upgrades. Regex ancorada no inicio.
+  printf '%s\n' \
+    'Unattended-Upgrade::Package-Blacklist {' \
+    '    "linux-";' \
+    '    "open-iscsi$";' \
+    '    "libopeniscsiusr$";' \
+    '    "multipath-tools$";' \
+    '    "kpartx$";' \
+    '};' \
+    'Unattended-Upgrade::Automatic-Reboot "false";' \
+    > "$etc/apt/apt.conf.d/52k3s-unattended-upgrades"
+
+  # shellcheck disable=SC2016 # sintaxe Perl do needrestart, literal
+  printf '%s\n' \
+    '$nrconf{override_rc}{qr(^iscsid)} = 0;' \
+    '$nrconf{override_rc}{qr(^open-iscsi)} = 0;' \
+    '$nrconf{override_rc}{qr(^multipathd)} = 0;' \
+    '$nrconf{override_rc}{qr(^k3s)} = 0;' \
+    '$nrconf{override_rc}{qr(^containerd)} = 0;' \
+    > "$etc/needrestart/conf.d/50-k3s.conf"
+
+  # Recarrega ANTES de qualquer enable --now: senao o timer sobe com o
+  # Persistent=true antigo e o catch-up dispara na hora.
+  systemctl daemon-reload
+  echo "  janela de patching: apt-daily 03:30Z, apt-daily-upgrade ${window#*-*-* }Z (Persistent=false)."
+}
+
+configure_security_updates() {
+  # O cloud-init para estes units para evitar a corrida do lock do apt. Este
+  # script e o ponto idempotente pos-boot: depois que os pacotes terminaram,
+  # devolve ao Ubuntu os timers e o daemon de patching automatico, ja dentro
+  # da janela (configure_patch_window).
+  configure_patch_window
+  systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+  if [ "$(systemctl show apt-daily-upgrade.timer -p Persistent --value)" != "no" ]; then
+    echo "ERROR: apt-daily-upgrade.timer ainda com Persistent=yes." >&2
+    return 1
+  fi
+  echo "  unattended-upgrades e timers apt religados."
+}
+
+# O chmod do secure_kubeconfig sozinho nao persiste: o K3s reescreve o k3s.yaml
+# e reaplica o modo de --write-kubeconfig-mode em todo start do server
+# (pkg/server/server.go, writeKubeConfig), e o k3s.service da vm-regulus veio
+# do user_data com 644. A flag vence o config.yaml, entao a correcao e no
+# proprio ExecStart. Cobre o formato do get.k3s.io (um argumento por linha,
+# entre aspas simples) e a forma inline `--write-kubeconfig-mode[ =]644`.
+# So daemon-reload: o modo novo vale no proximo start, e o chmod abaixo cobre
+# o arquivo atual. Sem restart do k3s. Na danebola (agent) a unit nao existe.
+pin_k3s_kubeconfig_mode() {
+  local unit="${K3S_UNIT:-/etc/systemd/system/k3s.service}"
+  local flag_re="(--write-kubeconfig-mode'?([[:space:]]|\\\\|=)+'?)0?644"
+
+  [ -f "$unit" ] || return 0
+  if grep -qzE -- "$flag_re" "$unit"; then
+    sed -z -E -i "s/$flag_re/\\1600/g" "$unit"
+    systemctl daemon-reload
+    echo "  k3s.service: --write-kubeconfig-mode 600 (antes 644)."
+  fi
+}
+
+secure_kubeconfig() {
+  if [ -e /etc/rancher/k3s/k3s.yaml ]; then
+    chmod 600 /etc/rancher/k3s/k3s.yaml
+    echo "  kubeconfig do K3s em modo 600."
+  fi
+}
+
 configure_multipath() {
   # O Ubuntu da OCI vem com multipathd ativo e sem blacklist. Os volumes do
   # Longhorn chegam ao host como discos iSCSI do tgt local (vendor "IET",
@@ -291,6 +398,7 @@ configure_longhorn_volume() {
 
     if [ -n "$resize_k3s_unit" ]; then
       systemctl stop "$resize_k3s_unit"
+      # shellcheck disable=SC2064 # captura agora a unit detectada acima.
       trap "systemctl start $resize_k3s_unit >/dev/null 2>&1 || true" EXIT
     fi
     if [ -n "$mounted_target" ]; then
@@ -379,5 +487,8 @@ configure_pod_forward
 configure_node_exporter_input
 configure_metallb_memberlist_input
 configure_longhorn_volume
+pin_k3s_kubeconfig_mode
+secure_kubeconfig
+configure_security_updates
 
 findmnt "$LONGHORN_DIR"
