@@ -105,7 +105,7 @@ func TestLonghornBackupTargetHasNoInMemoryTimer(t *testing.T) {
 	assert.False(t, hasSync, "syncRequestedAt e do CronJob/deploy.sh; no git o selfHeal brigaria com ele")
 }
 
-func TestLonghornBackupTargetSyncCronJobEverySixHours(t *testing.T) {
+func TestLonghornBackupTargetSyncCronJobDaily(t *testing.T) {
 	t.Parallel()
 	docs := lhBackupConfigDocs(t, "backup-target-sync.yaml")
 	crons := docsByKind(docs, "CronJob")
@@ -114,7 +114,7 @@ func TestLonghornBackupTargetSyncCronJobEverySixHours(t *testing.T) {
 	spec := cron["spec"].(map[string]any)
 
 	assert.Equal(t, "longhorn-system", nested(t, cron, "metadata")["namespace"])
-	assert.Equal(t, "0 */6 * * *", spec["schedule"], "6h preserva a cadencia anterior (~19 mil req/mes)")
+	assert.Equal(t, "0 0 * * *", spec["schedule"], "24h: ~4,8 mil req/mes de sync (decisao t_5b159b89)")
 	assert.Equal(t, "Etc/UTC", spec["timeZone"])
 	assert.Equal(t, "Forbid", spec["concurrencyPolicy"])
 

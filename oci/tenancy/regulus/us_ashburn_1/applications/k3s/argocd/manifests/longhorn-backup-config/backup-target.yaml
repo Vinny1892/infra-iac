@@ -14,10 +14,11 @@
 # sobreviveu no manager da danebola e gerou ~160 req OCI a cada 5 min
 # (1,38 M/mes contra 50 mil gratis), com pollInterval 6h declarado.
 #
-# A cadencia de 6h vem do CronJob longhorn-backuptarget-sync
+# A cadencia de 24h vem do CronJob longhorn-backuptarget-sync
 # (backup-target-sync.yaml), que so atualiza spec.syncRequestedAt. Cada sync
-# lista o backupstore inteiro (~160 req com 16 backup-volumes): 4/dia ~= 19 mil
-# req/mes. O restore no rebuild forca o sync pelo deploy.sh. Nao reponha um
+# lista o backupstore inteiro (~160 req com 16 backup-volumes): 1/dia ~= 4,8 mil
+# req/mes (era 6h/~19 mil; 24h decidido em t_5b159b89). O restore no rebuild
+# forca o sync pelo deploy.sh. Nao reponha um
 # pollInterval > 0 sem reiniciar, um por vez, os managers que ja foram owner.
 apiVersion: longhorn.io/v1beta2
 kind: BackupTarget
