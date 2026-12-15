@@ -19,6 +19,20 @@ spec:
         # com o ConfigMap força rollout declarativo pelo ArgoCD.
         ai-memory.vinny.dev.br/config-revision: "2026-12-11-new-projects-restricted"
     spec:
+      # Preferir a vm-regulus (2 vCPU). O tar diario e gerado pelo servidor e
+      # usa CPU; na danebola (1 vCPU, ~90% ocupada) o backup passa de 3 min, o
+      # `ai-memory status` da liveness estoura e o kubelet mata o servidor no
+      # meio do backup (visto em 15/12 e nos jobs falhos de 06-08/12). Preferido,
+      # nao obrigatorio: sem a regulus o pod ainda sobe na danebola.
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: In
+                    values: ["true"]
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000

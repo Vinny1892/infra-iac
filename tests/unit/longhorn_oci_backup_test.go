@@ -259,3 +259,21 @@ func TestAIMemoryBackupWritersUseNewPVC(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "tail -n +8", "7 tars locais: P2 (7->2) foi vetado")
 }
+
+// O servidor gera o tar do backup. Na danebola (1 vCPU) o backup estoura a
+// liveness e o kubelet mata o servidor no meio; o pod tem de preferir a regulus.
+func TestAIMemoryServerPrefersControlPlaneNode(t *testing.T) {
+	t.Parallel()
+	docs := decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "ai-memory", "deployment.yaml"))
+	require.Len(t, docs, 1)
+	podSpec := docs[0]["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	affinity, ok := podSpec["affinity"].(map[string]any)
+	require.True(t, ok, "Deployment sem affinity")
+	na := affinity["nodeAffinity"].(map[string]any)
+	assert.NotContains(t, na, "requiredDuringSchedulingIgnoredDuringExecution", "obrigatorio deixaria o ai-memory fora do ar sem a regulus")
+	prefs := na["preferredDuringSchedulingIgnoredDuringExecution"].([]any)
+	require.Len(t, prefs, 1)
+	expr := prefs[0].(map[string]any)["preference"].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)
+	assert.Equal(t, "node-role.kubernetes.io/control-plane", expr["key"])
+	assert.Equal(t, []any{"true"}, expr["values"])
+}
