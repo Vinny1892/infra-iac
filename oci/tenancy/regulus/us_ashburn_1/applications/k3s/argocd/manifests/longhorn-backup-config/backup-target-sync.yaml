@@ -2,12 +2,15 @@
 #
 # Com pollInterval 0s (ver backup-target.yaml) o Longhorn so lista o
 # backupstore quando spec.syncRequestedAt passa de status.lastSyncedAt. Este
-# CronJob faz exatamente isso a cada 6h e mais nada: nao muda URL, credencial
+# CronJob faz exatamente isso a cada 24h e mais nada: nao muda URL, credencial
 # nem pollInterval, e nao toca volumes ou backups. Quem lista a OCI continua
 # sendo o owner do BackupTarget; aqui so sai um PATCH para o apiserver.
 #
 # RBAC minimo: get/patch somente no CR `default`. Sem list, sem create, sem
 # acesso a outros CRs do Longhorn.
+#
+# Cadencia 24h: decisao Vinicius 2026-12-14 (t_5b159b89), meta <= ~52 mil
+# req/mes somando o GC diario do backup do ai-memory e o Minecraft.
 #
 # Rollback: PR que volte pollInterval para 6h0m0s e ponha `suspend: true`
 # aqui; depois `argocd app sync longhorn-backup-config --prune` (o app roda
@@ -49,9 +52,9 @@ metadata:
   name: longhorn-backuptarget-sync
   namespace: longhorn-system
 spec:
-  # 00/06/12/18 UTC. O backup do ai-memory (04:30 UTC) sincroniza o proprio
+  # 00:00 UTC, uma vez por dia. O backup do ai-memory (04:30 UTC) sincroniza o proprio
   # BackupVolume; este sync so mantem o catalogo remoto fresco.
-  schedule: "0 */6 * * *"
+  schedule: "0 0 * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 3600
