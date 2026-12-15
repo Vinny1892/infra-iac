@@ -158,3 +158,50 @@ func TestRestoreForcesBackupTargetSync(t *testing.T) {
 		"com poll de 6h o catalogo de um cluster novo so chegaria no timer")
 	assert.Contains(t, body, "syncRequestedAt")
 }
+
+// P1 do t_a8024818: o GC do backupstore faz ~N+257 List por delete, com N =
+// blocos do BackupVolume. Com bloco de 16 MiB, N cai ~8x. backupBlockSize e
+// imutavel, entao o ai-memory ganhou PVC/BV novos e o volume antigo ficou
+// congelado (sem backup nem GC), guardando o historico ate o card destrutivo.
+const (
+	aiMemoryBackupSC     = "longhorn-backup-16mi"
+	aiMemoryBackupPVC    = "ai-memory-backups-16mi"
+	aiMemoryFrozenPVC    = "ai-memory-backups"
+	aiMemoryBackupGroup  = "recurring-job-group.longhorn.io/ai-memory-backup"
+	aiMemoryFrozenGroup  = "recurring-job-group.longhorn.io/ai-memory-frozen"
+	longhornLabelSource  = "recurring-job.longhorn.io/source"
+	longhornDefaultGroup = "recurring-job-group.longhorn.io/default"
+)
+
+func aiMemoryPVCs(t *testing.T) map[string]map[string]any {
+	t.Helper()
+	pvcs := map[string]map[string]any{}
+	for _, doc := range decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "ai-memory", "pvc.yaml")) {
+		meta := doc["metadata"].(map[string]any)
+		pvcs[meta["name"].(string)] = doc
+	}
+	return pvcs
+}
+
+func TestAIMemoryBackupStorageClassUses16MiBBlocks(t *testing.T) {
+	t.Parallel()
+	docs := decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "longhorn-backup-config", "storageclass-backup-16mi.yaml"))
+	require.Len(t, docs, 1)
+	sc := docs[0]
+	assert.Equal(t, "StorageClass", sc["kind"])
+	assert.Equal(t, aiMemoryBackupSC, sc["metadata"].(map[string]any)["name"])
+	assert.Equal(t, "driver.longhorn.io", sc["provisioner"])
+	params := sc["parameters"].(map[string]any)
+	assert.Equal(t, "16Mi", params["backupBlockSize"], "o ganho de List do GC vem daqui")
+	// Resto igual a SC `longhorn` (values/longhorn.yaml), para nao mudar
+	// replica, engine nem target junto com o tamanho de bloco.
+	for k, v := range map[string]string{
+		"numberOfReplicas": "2", "staleReplicaTimeout": "30", "fsType": "ext4",
+		"dataLocality": "disabled", "unmapMarkSnapChainRemoved": "ignored",
+		"disableRevisionCounter": "true", "dataEngine": "v1", "backupTargetName": "default",
+	} {
+		assert.Equal(t, v, params[k], k)
+	}
+	annotations, _ := sc["metadata"].(map[string]any)["annotations"].(map[string]any)
+	assert.NotEqual(t, "true", annotations["storageclass.kubernetes.io/is-default-class"], "nao pode virar default")
+}

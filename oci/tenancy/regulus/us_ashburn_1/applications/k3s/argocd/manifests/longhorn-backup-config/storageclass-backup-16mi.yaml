@@ -1,0 +1,28 @@
+# StorageClass so do volume de backup do ai-memory (P1, decisao t_a8024818).
+#
+# O GC do backupstore (getBlockNamesForVolume) faz ~N+257 List por delete de
+# backup, com N = blocos do BackupVolume (longhorn/longhorn#9817). O volume
+# guarda tar.gz incompressiveis, entao o bloco de 16 MiB corta N ~8x e o walk
+# acompanha. backupBlockSize e imutavel: so vale para volume criado com ele.
+#
+# Fora backupBlockSize, os parametros sao os da SC `longhorn`
+# (values/longhorn.yaml, defaultClass*). Nao e default: so quem pede usa.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-backup-16mi
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfReplicas: "2"
+  staleReplicaTimeout: "30"
+  fromBackup: ""
+  fsType: "ext4"
+  dataLocality: "disabled"
+  unmapMarkSnapChainRemoved: "ignored"
+  disableRevisionCounter: "true"
+  dataEngine: "v1"
+  backupTargetName: "default"
+  backupBlockSize: "16Mi"
