@@ -16,7 +16,9 @@
 #      forwarding (chave efemera, TTL 30 min) ate a vm-regulus 62222 e 6443;
 #      SSH + `kubectl get nodes` pelo tunel. Sessoes apagadas no fim (trap).
 #   6. apply de IAM do Object Storage (scripts/oci-apply-iam-object-storage.sh
-#      --yes; ele tem os proprios guardas, CSK -> 1Password -> teste -> revoga AWS).
+#      --yes; ele tem os proprios guardas, CSK -> 1Password -> teste S3-compat).
+#      A chave AWS legada e o item dela NAO sao tocados: coexistem com a CSK
+#      (1 OCI + 1 AWS legado) ate o card D (t_0ebc3c63) revogar a AWS.
 #   7. resumo sem segredo, OCID, IP ou namespace.
 #
 # Depois disso o fechamento da security list (network/vcn) e aplicado pelo
@@ -24,11 +26,14 @@
 #
 # Uso:  bash scripts/oci-owner-apply.sh [--yes] [--plan-only]
 # Var:  OCI_CLI_PROFILE (padrao DEFAULT), AWS_STATE_PROFILE (padrao personal).
+#       K3S_USE_MERCURIO_KEY=true quando a vm-regulus foi criada pelo deploy
+#       automatizado: nela so a chave op://Lab-IAC/Mercurio SSH esta autorizada,
+#       e a prova SSH do passo 5 recusaria a chave pessoal.
 #
 # Uso de fora da VCN depois do fechamento (sessao manual):
 #   oci bastion session create-port-forwarding --bastion-id <id> \
 #     --target-private-ip <IP privado> --target-port 62222 \
-#     --ssh-public-key-file <pub> --session-ttl 10800 --wait-for-state ACTIVE
+#     --ssh-public-key-file <pub> --session-ttl 10800 --wait-for-state SUCCEEDED
 #   ssh -i <priv> -N -L 2222:<IP privado>:62222 -p 22 \
 #     <session-id>@host.bastion.us-ashburn-1.oci.oraclecloud.com
 #   e entao `ssh -p 2222 ubuntu@127.0.0.1` / get-kubeconfig.sh com
@@ -43,7 +48,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OCI_DIR="$REPO_ROOT/oci/tenancy/regulus/us_ashburn_1"
 BASTION_UNIT="$OCI_DIR/network/bastion"
 VM_UNIT="$OCI_DIR/applications/compute/vm"
-GET_KUBECONFIG="$OCI_DIR/applications/k3s/get-kubeconfig.sh"
 IAM_SCRIPT="$REPO_ROOT/scripts/oci-apply-iam-object-storage.sh"
 REGION="us-ashburn-1"
 OCI_CLI_PROFILE="${OCI_CLI_PROFILE:-DEFAULT}"
@@ -148,13 +152,22 @@ bastion_plan_guard() {
     die "plan de network/bastion falhou"
   fi
   [[ "$rc" -eq 0 ]] && return 0
-  tg "$BASTION_UNIT" show -json "$WORK_DIR/bastion.tfplan" 2>/dev/null >"$WORK_DIR/bastion-plan.json"
+  # Fail-closed: roda em `bastion_plan_guard || brc=$?` (errexit desligado).
+  # Toda etapa precisa de `|| die`; show/jq falhando ou JSON invalido nao
+  # podem virar "so o create do Bastion" — com --yes isso iria direto ao apply.
+  tg "$BASTION_UNIT" show -json "$WORK_DIR/bastion.tfplan" 2>/dev/null >"$WORK_DIR/bastion-plan.json" \
+    || die "show -json do plan de network/bastion falhou; guarda indisponivel, nada aplicado"
+  jq -e '.resource_changes | type == "array"' "$WORK_DIR/bastion-plan.json" >/dev/null 2>&1 \
+    || die "show -json de network/bastion nao devolveu JSON de plan valido; nada aplicado"
   bad="$(jq -r '[.resource_changes[]
       | select(.change.actions != ["no-op"] and .change.actions != ["read"])
       | select(.address != "oci_bastion_bastion.this" or .change.actions != ["create"])
-      | "\(.address): \(.change.actions | join("+"))"] | .[]' "$WORK_DIR/bastion-plan.json")"
+      | "\(.address): \(.change.actions | join("+"))"] | .[]' "$WORK_DIR/bastion-plan.json")" \
+    || die "guarda do plan de network/bastion falhou ao ler acoes; nada aplicado"
   [[ -z "$bad" ]] || { printf '%s\n' "$bad" >&2; die "plan de network/bastion tem acao inesperada — nada aplicado"; }
-  n="$(jq '[.resource_changes[] | select(.change.actions == ["create"])] | length' "$WORK_DIR/bastion-plan.json")"
+  n="$(jq '[.resource_changes[] | select(.change.actions == ["create"])] | length' "$WORK_DIR/bastion-plan.json")" \
+    || die "guarda do plan de network/bastion falhou ao contar creates; nada aplicado"
+  [[ "$n" == "1" ]] || die "plan de network/bastion com $n creates (esperado exatamente 1); nada aplicado"
   log "network/bastion: $n a criar, 0 alterar, 0 destruir"
   return 2
 }
@@ -173,23 +186,49 @@ wait_bastion_active() {
 }
 
 open_tunnel() {
-  local bastion_id="$1" target_ip="$2" target_port="$3" local_port="$4" sid
-  sid="$(oci_cli bastion session create-port-forwarding --bastion-id "$bastion_id" \
+  local bastion_id="$1" target_ip="$2" target_port="$3" local_port="$4" sid out state=""
+  # O create e assincrono: --wait-for-state so aceita estados do work request
+  # (SUCCEEDED...), nao ACTIVE, e a saida e o work request — o id da sessao
+  # vem em .data.resources[].identifier (entity-type SessionResource).
+  out="$(oci_cli bastion session create-port-forwarding --bastion-id "$bastion_id" \
       --target-private-ip "$target_ip" --target-port "$target_port" \
       --ssh-public-key-file "$WORK_DIR/session.pub" --session-ttl "$SESSION_TTL" \
       --display-name "owner-apply-probe-$target_port" \
-      --wait-for-state ACTIVE --max-wait-seconds 600 2>/dev/null | jq -r '.data.id // empty')" \
+      --wait-for-state SUCCEEDED --wait-for-state FAILED --wait-for-state CANCELED \
+      --max-wait-seconds 600 2>/dev/null)" \
     || die "falha ao criar sessao do Bastion (porta $target_port)"
-  [[ -n "$sid" ]] || die "sessao do Bastion sem id (porta $target_port)"
+  sid="$(jq -r 'first(.data.resources[]? | select(."entity-type" == "SessionResource") | .identifier) // empty' <<<"$out" 2>/dev/null)" || sid=""
+  [[ "$sid" == ocid1.bastionsession.* ]] || die "sessao do Bastion sem id (porta $target_port)"
   SESSION_IDS+=("$sid")
-  ssh -i "$WORK_DIR/session" -N -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=accept-new \
-      -o UserKnownHostsFile="$WORK_DIR/known_hosts" -o ServerAliveInterval=30 -o LogLevel=ERROR \
-      -L "127.0.0.1:$local_port:$target_ip:$target_port" -p 22 \
-      "$sid@host.bastion.$REGION.oci.oraclecloud.com" &
-  TUNNEL_PIDS+=("$!")
-  for _ in $(seq 1 30); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$local_port") 2>/dev/null; then return 0; fi
-    sleep 2
+  [[ "$(jq -r '.data.status // empty' <<<"$out")" == "SUCCEEDED" ]] \
+    || die "work request da sessao do Bastion nao terminou em SUCCEEDED (porta $target_port)"
+  for _ in $(seq 1 40); do
+    state="$(oci_cli bastion session get --session-id "$sid" 2>/dev/null | jq -r '.data."lifecycle-state" // empty')"
+    [[ "$state" == "ACTIVE" ]] && break
+    sleep 5
+  done
+  [[ "$state" == "ACTIVE" ]] || die "sessao do Bastion nao ficou ACTIVE (porta $target_port, estado: ${state:-desconhecido})"
+  # IdentitiesOnly: sem ele o ssh oferece antes as chaves do agente e o Bastion
+  # recusa ("Permission denied (publickey)") por excesso de tentativas.
+  # A sessao ACTIVE pode levar alguns segundos para aceitar a chave: o ssh e
+  # reiniciado enquanto morrer antes de o tunel abrir.
+  local attempt pid
+  for attempt in 1 2 3 4 5; do
+    ssh -i "$WORK_DIR/session" -N -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$WORK_DIR/known_hosts" \
+        -o ServerAliveInterval=30 -o LogLevel=ERROR \
+        -L "127.0.0.1:$local_port:$target_ip:$target_port" -p 22 \
+        "$sid@host.bastion.$REGION.oci.oraclecloud.com" &
+    pid=$!
+    TUNNEL_PIDS+=("$pid")
+    for _ in $(seq 1 15); do
+      if (exec 3<>"/dev/tcp/127.0.0.1/$local_port") 2>/dev/null; then return 0; fi
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 2
+    done
+    kill "$pid" 2>/dev/null || true
+    log "tunel do Bastion para a porta $target_port ainda nao abriu (tentativa $attempt/5)"
+    sleep 10
   done
   die "tunel do Bastion para a porta $target_port nao abriu"
 }
@@ -204,11 +243,20 @@ prove_admin_path() {
   open_tunnel "$bastion_id" "$private_ip" 62222 "$LOCAL_SSH_PORT"
   open_tunnel "$bastion_id" "$private_ip" 6443 "$LOCAL_API_PORT"
 
-  log "Prova: SSH + kubectl pelo tunel (get-kubeconfig.sh em kubeconfig temporario)"
-  REGULUS_SSH_HOST=127.0.0.1 REGULUS_SSH_PORT="$LOCAL_SSH_PORT" \
-    K3S_API_SERVER="https://127.0.0.1:$LOCAL_API_PORT" K3S_OCI_KUBECONFIG="$WORK_DIR/kubeconfig" \
-    bash "$GET_KUBECONFIG" >"$WORK_DIR/kube.log" 2>&1 \
-    || { mask <"$WORK_DIR/kube.log" >&2; die "SSH/kubectl pelo Bastion falhou — NAO feche a security list"; }
+  # SSH proprio, sem o get-kubeconfig.sh (que desliga a checagem de host key):
+  # known_hosts temporario com accept-new, so a chave do operador (ou a do
+  # Mercurio, se a VM foi criada pelo deploy automatizado).
+  local key_ref="op://Personal/Pessoal/private key?ssh-format=openssh"
+  [[ "${K3S_USE_MERCURIO_KEY:-false}" == "true" ]] && key_ref="op://Lab-IAC/Mercurio SSH/private key"
+  op read --out-file "$WORK_DIR/vm_key" --file-mode 0600 --force "$key_ref" >/dev/null \
+    || die "nao consegui ler a chave SSH da vm-regulus no 1Password"
+  log "Prova: SSH + kubectl pelo tunel (kubeconfig temporario)"
+  ssh -i "$WORK_DIR/vm_key" -p "$LOCAL_SSH_PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+      -o UserKnownHostsFile="$WORK_DIR/known_hosts" -o LogLevel=ERROR -o ConnectTimeout=15 \
+      ubuntu@127.0.0.1 "cat /etc/rancher/k3s/k3s.yaml" >"$WORK_DIR/k3s.yaml" 2>"$WORK_DIR/kube.log" \
+    || { mask <"$WORK_DIR/kube.log" >&2; die "SSH pelo Bastion falhou — NAO feche a security list"; }
+  grep -q 'https://127.0.0.1:6443' "$WORK_DIR/k3s.yaml" || die "k3s.yaml lido pelo tunel sem o server esperado"
+  sed "s#https://127.0.0.1:6443#https://127.0.0.1:$LOCAL_API_PORT#g" "$WORK_DIR/k3s.yaml" >"$WORK_DIR/kubeconfig"
   READY_NODES="$(kubectl --kubeconfig "$WORK_DIR/kubeconfig" get nodes --no-headers 2>/dev/null \
     | awk '$2 == "Ready"' | wc -l | tr -d ' ')"
   [[ "$READY_NODES" -ge 1 ]] || die "kubectl pelo Bastion sem node Ready"
@@ -261,4 +309,6 @@ main() {
   echo "Proximo passo (agente, sem API key do dono): aplicar network/vcn (fecha 6443/62222 publicos)"
 }
 
-main
+if [[ "${OCI_OWNER_APPLY_LIB_ONLY:-0}" != "1" ]]; then
+  main
+fi

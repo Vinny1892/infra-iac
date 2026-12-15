@@ -69,7 +69,7 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 		"oci-observability":    {namespaces: []string{"kube-system", "monitoring"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-storage":          {namespaces: []string{"longhorn-system"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding", "scheduling.k8s.io/PriorityClass"}},
 		"oci-honeypot":         {namespaces: []string{"honeypot"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
-		"oci-workloads":        {namespaces: []string{"ai-memory", "mcp", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
+		"oci-workloads":        {namespaces: []string{"ai-memory", "fortuna", "mcp", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
 	}
 
 	if len(projects) != len(expected) {
@@ -192,8 +192,8 @@ func loadOCIArgoManifests(t *testing.T) (map[string]argoManifest, []argoManifest
 			t.Fatal(err)
 		}
 	}
-	if len(applications) != 21 {
-		t.Fatalf("expected 21 OCI Applications, got %d", len(applications))
+	if len(applications) != 22 {
+		t.Fatalf("expected 22 OCI Applications, got %d", len(applications))
 	}
 	return projects, applications
 }
@@ -277,32 +277,35 @@ var clusterScopedKinds = map[string]bool{
 }
 
 var namespacedKinds = map[string]bool{
-	"/ConfigMap":                            true,
-	"/PersistentVolumeClaim":                true,
-	"/Secret":                               true,
-	"/Service":                              true,
-	"/ServiceAccount":                       true,
-	"apps/Deployment":                       true,
-	"apps/StatefulSet":                      true,
-	"apps/DaemonSet":                        true,
-	"batch/CronJob":                         true,
-	"batch/Job":                             true,
-	"cert-manager.io/Certificate":           true,
-	"cert-manager.io/Issuer":                true,
-	"external-secrets.io/ExternalSecret":    true,
-	"external-secrets.io/SecretStore":       true,
-	"longhorn.io/BackupTarget":              true,
-	"longhorn.io/RecurringJob":              true,
-	"metallb.io/IPAddressPool":              true,
-	"metallb.io/L2Advertisement":            true,
-	"networking.k8s.io/Ingress":             true,
-	"networking.k8s.io/NetworkPolicy":       true,
-	"rbac.authorization.k8s.io/Role":        true,
-	"rbac.authorization.k8s.io/RoleBinding": true,
-	"traefik.io/IngressRoute":               true,
-	"traefik.io/IngressRouteTCP":            true,
-	"traefik.io/IngressRouteUDP":            true,
-	"traefik.io/Middleware":                 true,
+	"/ConfigMap":                                   true,
+	"/PersistentVolumeClaim":                       true,
+	"/Secret":                                      true,
+	"/Service":                                     true,
+	"/ServiceAccount":                              true,
+	"apps/Deployment":                              true,
+	"apps/StatefulSet":                             true,
+	"apps/DaemonSet":                               true,
+	"batch/CronJob":                                true,
+	"batch/Job":                                    true,
+	"cert-manager.io/Certificate":                  true,
+	"cert-manager.io/Issuer":                       true,
+	"external-secrets.io/ExternalSecret":           true,
+	"external-secrets.io/SecretStore":              true,
+	"longhorn.io/BackupTarget":                     true,
+	"longhorn.io/RecurringJob":                     true,
+	"metallb.io/IPAddressPool":                     true,
+	"metallb.io/L2Advertisement":                   true,
+	"networking.k8s.io/Ingress":                    true,
+	"networking.k8s.io/NetworkPolicy":              true,
+	"operator.victoriametrics.com/VMPodScrape":     true,
+	"operator.victoriametrics.com/VMRule":          true,
+	"operator.victoriametrics.com/VMServiceScrape": true,
+	"rbac.authorization.k8s.io/Role":               true,
+	"rbac.authorization.k8s.io/RoleBinding":        true,
+	"traefik.io/IngressRoute":                      true,
+	"traefik.io/IngressRouteTCP":                   true,
+	"traefik.io/IngressRouteUDP":                   true,
+	"traefik.io/Middleware":                        true,
 }
 
 type localResource struct {

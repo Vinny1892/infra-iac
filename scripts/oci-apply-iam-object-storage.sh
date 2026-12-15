@@ -4,17 +4,25 @@
 #
 # Faz, nesta ordem, e e idempotente (rodar de novo nao cria nada a mais):
 #   1. pre-checagens (ferramentas, API key do dono, profile AWS do state,
-#      IAM AWS para aposentar a chave legada, 1Password) — tudo antes de
+#      chave AWS legada presente — so leitura —, 1Password) — tudo antes de
 #      qualquer escrita na OCI;
 #   2. plan da unit identity/object-storage com guarda: aborta se houver
 #      qualquer destroy/replace/update — o esperado e so create (ou nada);
 #   3. apply do plan salvo (repete sozinho se a policy de servico ainda nao
 #      tiver propagado para o lifecycle);
-#   4. cria a Customer Secret Key OCI, grava no 1Password, prova o caminho
-#      S3-compat e so entao revoga a access key AWS legada e arquiva o item;
+#   4. cria a Customer Secret Key OCI, grava no 1Password e prova o caminho
+#      S3-compat;
 #   5. verifica fail-closed (plan sem diff, buckets, retention, lifecycle,
-#      1 chave ativa, 5 campos do item, HEAD/PUT/GET/DELETE S3-compat) e
-#      imprime SO um resumo, sem segredo, OCID ou namespace.
+#      1 CSK OCI + 1 chave AWS legada coexistindo, 5 campos do item,
+#      HEAD/PUT/GET/DELETE S3-compat) e imprime SO um resumo, sem segredo,
+#      OCID ou namespace.
+#
+# A chave AWS legada (usuario longhorn-backup-k3s, item "Longhorn AWS S3
+# Backup") NAO e revogada aqui: o Longhorn do cluster e o backup do ai-memory
+# ainda a usam, e a copia S3 -> OCI depende dela. A revogacao e do card D
+# (t_0ebc3c63), so depois de copia verificada, restore OCI aprovado e zero
+# consumidores AWS. Este script nunca revoga access key da AWS nem apaga ou
+# arquiva item do 1Password (os testes unitarios garantem).
 #
 # --plan-only nunca escreve nada, mesmo quando a unit ja convergiu.
 #
@@ -38,11 +46,25 @@ AWS_STATE_PROFILE="${AWS_STATE_PROFILE:-personal}"
 OCI_CLI_PROFILE="${OCI_CLI_PROFILE:-DEFAULT}"
 OCI_CONFIG_FILE="${OCI_CLI_CONFIG_FILE:-$HOME/.oci/config}"
 MAX_APPLY_ATTEMPTS=3
-# Access key id bem formado que nao pertence a ninguem. O precheck tenta
-# apaga-lo: a AWS avalia a autorizacao antes de procurar a chave, entao
-# AccessDenied prova falta de iam:DeleteAccessKey e NoSuchEntity prova que a
-# credencial ativa pode revogar a chave legada — sem tocar na chave real.
-AWS_IAM_PROBE_KEY_ID="AKIAZZZZZZZZZZZZZZZZ"
+# Os 14 creates do primeiro apply (PR #50, QA do Anubis). O primeiro plan da
+# execucao precisa ser exatamente este conjunto, ou nenhuma mudanca (rerun
+# depois de um sucesso). Retentativas dentro da mesma execucao (lifecycle
+# ainda propagando) aceitam so um subconjunto dele.
+EXPECTED_CREATES="oci_identity_group.longhorn_backup
+oci_identity_policy.leo_object_storage
+oci_identity_policy.lifecycle_service
+oci_identity_policy.longhorn_backup
+oci_identity_user.longhorn_backup
+oci_identity_user_capabilities_management.longhorn_backup
+oci_identity_user_group_membership.longhorn_backup
+oci_objectstorage_bucket.longhorn
+oci_objectstorage_bucket.mercurio
+oci_objectstorage_bucket.tfstate
+oci_objectstorage_object_lifecycle_policy.longhorn
+oci_objectstorage_object_lifecycle_policy.mercurio
+oci_objectstorage_object_lifecycle_policy.tfstate
+terraform_data.lifecycle_policy_propagation"
+PLAN_GUARD_FIRST=1
 
 ASSUME_YES=0
 PLAN_ONLY=0
@@ -59,6 +81,8 @@ parse_args() {
 }
 
 WORK_DIR="$(mktemp -d)"
+S3_PROPAGATION_ATTEMPTS="${S3_PROPAGATION_ATTEMPTS:-24}"
+S3_PROPAGATION_SLEEP="${S3_PROPAGATION_SLEEP:-15}"
 ACTIVE_PROBE=""
 ACTIVE_PROBE_NS=""
 
@@ -118,14 +142,15 @@ precheck() {
     in_p && $1 ~ /^user[ ]*=?/ {sub(/^[^=]*=[ ]*/, ""); print; exit}' "$OCI_CONFIG_FILE")"
   [[ -n "$OWNER_USER_ID" ]] || die "nao achei 'user=' no profile $OCI_CLI_PROFILE de $OCI_CONFIG_FILE"
 
-  # O state ainda vive no S3 (ate o card S): o profile AWS precisa responder.
+  # O state ja vive no backend `oci` (lab-tfstate). O profile AWS segue
+  # necessario so para a checagem da chave legada abaixo, ate o card D.
   AWS_PROFILE="$AWS_STATE_PROFILE" aws sts get-caller-identity >/dev/null 2>&1 \
-    || die "profile AWS '$AWS_STATE_PROFILE' (backend do state) nao autentica"
+    || die "profile AWS '$AWS_STATE_PROFILE' (checagem da chave legada) nao autentica"
   export AWS_PROFILE="$AWS_STATE_PROFILE"
 
-  # O cutover so revoga a chave AWS depois de criar a CSK. Se o IAM da AWS
-  # falhasse ali, cada rerun pararia no mesmo ponto com a OCI ja escrita.
-  precheck_legacy_aws_key_retirement
+  # A chave AWS legada precisa continuar ativa: o Longhorn e o backup do
+  # ai-memory dependem dela ate o card D. So leitura (iam:ListAccessKeys).
+  precheck_legacy_aws_key_kept
 
   op whoami >/dev/null 2>&1 || die "1Password CLI sem sessao (eval \$(op signin))"
   op vault get "$VAULT" >/dev/null 2>&1 || die "sem acesso ao vault $VAULT"
@@ -183,6 +208,18 @@ plan_with_guard() {
     printf '%s\n' "$bad" >&2
     die "plan tem acao diferente de create (destroy/replace/update) — nada foi aplicado"
   fi
+  local creates unexpected
+  creates="$(jq -r '.resource_changes[] | select(.change.actions == ["create"]) | .address' "$WORK_DIR/plan.json" | LC_ALL=C sort)" \
+    || die "guarda do plan falhou ao listar creates; nada foi aplicado"
+  unexpected="$(LC_ALL=C comm -23 <(printf '%s\n' "$creates") <(printf '%s\n' "$EXPECTED_CREATES" | LC_ALL=C sort))"
+  if [[ -n "$unexpected" ]]; then
+    printf '    inesperado: %s\n' $unexpected >&2
+    die "plan cria recurso fora dos 14 esperados — nada foi aplicado"
+  fi
+  if [[ "$PLAN_GUARD_FIRST" -eq 1 && "$creates" != "$(printf '%s\n' "$EXPECTED_CREATES" | LC_ALL=C sort)" ]]; then
+    die "primeiro plan com $(wc -l <<<"$creates" | tr -d ' ') creates (esperado exatamente os 14, ou nenhuma mudanca) — nada foi aplicado"
+  fi
+  PLAN_GUARD_FIRST=0
   log "Plan: $(jq '[.resource_changes[] | select(.change.actions == ["create"])] | length' "$WORK_DIR/plan.json") recursos a criar, 0 alterar, 0 destruir"
   jq -r '.resource_changes[] | select(.change.actions == ["create"]) | "    + \(.address)"' "$WORK_DIR/plan.json" >&2
   return 2
@@ -254,60 +291,29 @@ active_aws_key_ids() {
   fi
 }
 
-# Prova, sem efeito colateral, que a credencial AWS ativa executa o IAM do
-# cutover: iam:ListAccessKeys (lista real) e iam:DeleteAccessKey (tentativa
-# num id que nao existe). Roda no precheck, antes de qualquer escrita na OCI.
-# Nao imprime a mensagem da AWS (traz ARN/conta) nem access key id.
-precheck_legacy_aws_key_retirement() {
-  local aws_ids aws_count out
-  log "Conferindo IAM da AWS para aposentar a chave legada ($LEGACY_AWS_USER)"
-  aws_ids="$(active_aws_key_ids)" || die "nao foi possivel listar as access keys do usuario AWS legado"
-  aws_count=0
-  [[ -z "$aws_ids" ]] || aws_count="$(wc -w <<<"$aws_ids" | tr -d ' ')"
-  (( aws_count <= 1 )) || die "usuario AWS legado tem mais de uma access key ativa; resolva antes do apply"
-  [[ " $aws_ids " != *" $AWS_IAM_PROBE_KEY_ID "* ]] || die "id de sonda colide com uma chave real; nada foi feito"
-
-  if out="$(AWS_PROFILE="$AWS_STATE_PROFILE" aws iam delete-access-key --user-name "$LEGACY_AWS_USER" \
-    --access-key-id "$AWS_IAM_PROBE_KEY_ID" 2>&1)"; then
-    die "sonda de iam:DeleteAccessKey retornou sucesso inesperado; pare e investigue"
-  fi
-  case "$out" in
-    *NoSuchEntity*) ;;
-    *AccessDenied*|*UnauthorizedOperation*|*"not authorized"*)
-      die "credencial AWS ativa (profile $AWS_STATE_PROFILE) sem iam:DeleteAccessKey em $LEGACY_AWS_USER; nada foi escrito na OCI" ;;
-    *)
-      die "nao foi possivel provar iam:DeleteAccessKey em $LEGACY_AWS_USER (erro AWS omitido); nada foi escrito na OCI" ;;
-  esac
-  out=""
+# Conta as access keys AWS legadas ativas. So leitura (iam:ListAccessKeys).
+# Coexistencia obrigatoria: este apply nunca revoga a chave legada (card D).
+legacy_aws_key_count() {
+  local aws_ids
+  aws_ids="$(active_aws_key_ids)" || return 1
+  if [[ -z "$aws_ids" ]]; then echo 0; else wc -w <<<"$aws_ids" | tr -d ' '; fi
 }
 
-retire_legacy_aws_key() {
-  local user_id aws_ids aws_count oci_count key_id
-  user_id="$(tg "$UNIT_DIR" output -raw longhorn_backup_user_id 2>/dev/null)"
-  aws_ids="$(active_aws_key_ids)" || die "nao foi possivel listar as access keys do usuario AWS legado"
-  aws_count=0
-  [[ -z "$aws_ids" ]] || aws_count="$(wc -w <<<"$aws_ids" | tr -d ' ')"
-  oci_count="$(active_oci_csk_count "$user_id")"
+precheck_legacy_aws_key_kept() {
+  local aws_count
+  log "Conferindo (so leitura) a chave AWS legada ($LEGACY_AWS_USER), que este apply mantem"
+  aws_count="$(legacy_aws_key_count)" || die "nao foi possivel listar as access keys do usuario AWS legado"
+  [[ "$aws_count" -eq 1 ]] \
+    || die "esperada exatamente 1 access key ativa no usuario AWS legado (Longhorn e ai-memory dependem dela); nada foi escrito na OCI"
+}
 
-  (( oci_count == 1 )) || die "a CSK OCI validada precisa existir antes de revogar a chave AWS"
-  (( aws_count <= 1 )) || die "usuario AWS legado tem mais de uma access key ativa"
-
-  if [[ "$aws_count" -eq 1 ]]; then
-    log "CSK OCI validada; revogando a chave AWS legada"
-    key_id="${aws_ids%%[[:space:]]*}"
-    AWS_PROFILE="$AWS_STATE_PROFILE" aws iam delete-access-key \
-      --user-name "$LEGACY_AWS_USER" --access-key-id "$key_id" >/dev/null
-  fi
-
+verify_legacy_aws_key_kept() {
+  local aws_count
   # $(...) dentro de [[ ]] engole o die do subshell; capture e cheque o status.
-  aws_ids="$(active_aws_key_ids)" || die "nao foi possivel confirmar a revogacao da chave AWS legada"
-  [[ -z "$aws_ids" ]] || die "a chave AWS legada continua ativa"
-  if op item get "$LEGACY_AWS_ITEM" --vault "$VAULT" >/dev/null 2>&1; then
-    op item delete "$LEGACY_AWS_ITEM" --vault "$VAULT" --archive >/dev/null
-  fi
-  if op item get "$LEGACY_AWS_ITEM" --vault "$VAULT" >/dev/null 2>&1; then
-    die "item legado do 1Password continua ativo"
-  fi
+  aws_count="$(legacy_aws_key_count)" || die "nao foi possivel verificar a chave AWS legada"
+  [[ "$aws_count" -eq 1 ]] || die "esperada exatamente 1 chave AWS legada ativa (coexistencia ate o card D)"
+  op item get "$LEGACY_AWS_ITEM" --vault "$VAULT" >/dev/null 2>&1 \
+    || die "item legado do 1Password ausente; Longhorn e ai-memory dependem dele"
 }
 
 ensure_customer_secret_key() {
@@ -390,6 +396,11 @@ verify_lifecycle_names() {
   [[ "$actual" == "$expected" ]] || die "lifecycle de $bucket diverge do codigo"
 }
 
+# `os object list-object-versions` devolve {"data":[...]} quando ha versoes e
+# {"prefixes":[]} (sem "data") quando nao ha. Ler `.data.items` quebrava o
+# cleanup justamente quando existia objeto de verificacao para apagar.
+OBJECT_VERSIONS_DEF='def versions: (.data // []) | if type == "array" then . else (.items // []) end; '
+
 cleanup_s3_probe_versions() {
   local ns="$1" probe="$2" versions name version_id
   versions="$(oci_cli os object list-object-versions --namespace-name "$ns" \
@@ -399,11 +410,11 @@ cleanup_s3_probe_versions() {
     [[ -n "$name" && -n "$version_id" ]] || continue
     oci_cli os object delete --namespace-name "$ns" --bucket-name lab-longhorn-backup \
       --object-name "$name" --version-id "$version_id" --force >/dev/null 2>&1 || return 1
-  done < <(jq -r --arg probe "$probe" '.data.items[]? | select(.name == $probe) | [.name, ."version-id"] | @tsv' <<<"$versions")
+  done < <(jq -r --arg probe "$probe" "$OBJECT_VERSIONS_DEF"' versions[] | select(.name == $probe) | [.name, ."version-id"] | @tsv' <<<"$versions")
 
   oci_cli os object list-object-versions --namespace-name "$ns" \
     --bucket-name lab-longhorn-backup --prefix "$probe" --all 2>/dev/null \
-    | jq -e --arg probe "$probe" '[.data.items[]? | select(.name == $probe)] | length == 0' >/dev/null
+    | jq -e --arg probe "$probe" "$OBJECT_VERSIONS_DEF"'[versions[] | select(.name == $probe)] | length == 0' >/dev/null
 }
 
 verify_item_and_s3() {
@@ -426,12 +437,25 @@ verify_item_and_s3() {
   probe="__iam-verification/$(date -u +%Y%m%dT%H%M%SZ)-$$"
   ACTIVE_PROBE="$probe"
   ACTIVE_PROBE_NS="$ns"
-  AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
-    AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api head-bucket \
-    --bucket lab-longhorn-backup >/dev/null 2>&1 || die "CSK S3-compat nao consegue ler o bucket"
+  # CSK recem-criada leva minutos para valer no endpoint S3-compat: em
+  # 14/12/2026 respondeu 403 por ~4 min com usuario, grupo e policy ja corretos.
+  # Repete so o HEAD (leitura); PUT/GET/DELETE abaixo continuam sem retry.
+  local attempt
+  for attempt in $(seq 1 "$S3_PROPAGATION_ATTEMPTS"); do
+    if AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
+      AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api head-bucket \
+      --bucket lab-longhorn-backup >/dev/null 2>&1; then
+      break
+    fi
+    [[ "$attempt" -lt "$S3_PROPAGATION_ATTEMPTS" ]] || die "CSK S3-compat nao consegue ler o bucket"
+    log "CSK ainda sem acesso ao bucket (propagacao do IAM, tentativa $attempt/$S3_PROPAGATION_ATTEMPTS)"
+    sleep "$S3_PROPAGATION_SLEEP"
+  done
+  # O aws CLI recusa /dev/null como corpo ("Blob values must be a path to a file").
+  : >"$WORK_DIR/empty-probe"
   AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
     AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api put-object \
-    --bucket lab-longhorn-backup --key "$probe" --body /dev/null >/dev/null 2>&1 \
+    --bucket lab-longhorn-backup --key "$probe" --body "$WORK_DIR/empty-probe" >/dev/null 2>&1 \
     || die "CSK S3-compat nao consegue gravar objeto"
   AWS_ACCESS_KEY_ID="$username" AWS_SECRET_ACCESS_KEY="$password" AWS_CONFIG_FILE="$WORK_DIR/aws-config" \
     AWS_EC2_METADATA_DISABLED=true aws --endpoint-url "$endpoint" s3api head-object \
@@ -451,7 +475,7 @@ verify_item_and_s3() {
 }
 
 verify_deployment() {
-  local ns user_id endpoint rc=0 retention capabilities aws_ids
+  local ns user_id endpoint rc=0 retention capabilities
   ns="$(tg "$UNIT_DIR" output -raw namespace 2>/dev/null)"
   user_id="$(tg "$UNIT_DIR" output -raw longhorn_backup_user_id 2>/dev/null)"
   endpoint="$(tg "$UNIT_DIR" output -raw s3_compat_endpoint 2>/dev/null)"
@@ -481,8 +505,7 @@ verify_deployment() {
     || die "lifecycle do Longhorn apagaria versao atual"
 
   [[ "$(active_oci_csk_count "$user_id")" -eq 1 ]] || die "esperada exatamente uma CSK OCI ativa"
-  aws_ids="$(active_aws_key_ids)" || die "nao foi possivel verificar a chave AWS legada"
-  [[ -z "$aws_ids" ]] || die "chave AWS legada ainda esta ativa"
+  verify_legacy_aws_key_kept
   capabilities="$(oci_cli iam user get --user-id "$user_id" 2>/dev/null)" || die "usuario longhorn-backup ausente"
   jq -e '.data.name == "longhorn-backup" and .data.capabilities."can-use-api-keys" == false and .data.capabilities."can-use-auth-tokens" == false and .data.capabilities."can-use-console-password" == false and .data.capabilities."can-use-customer-secret-keys" == true and .data.capabilities."can-use-smtp-credentials" == false' \
     <<<"$capabilities" >/dev/null || die "capabilities do usuario longhorn-backup divergem"
@@ -493,7 +516,7 @@ verify_deployment() {
   echo "Terraform: 14 recursos convergentes; 0 alterar; 0 destruir"
   echo "Buckets: 3 privados; versioning/retention/lifecycle conferidos"
   echo "Policies: 3 conferidas pelo plan sem diff; lifecycle so com request.permission (forma documentada)"
-  echo "Chaves estaticas ativas: 1 OCI; 0 AWS legado"
+  echo "Chaves estaticas ativas: 1 OCI; 1 AWS legado (mantida ate o card D)"
   echo "1Password: 5/5 campos conferidos; teste S3-compat HEAD/PUT/GET/DELETE passou"
 }
 
@@ -511,7 +534,6 @@ main() {
   endpoint="$(tg "$UNIT_DIR" output -raw s3_compat_endpoint 2>/dev/null)"
   ns="$(tg "$UNIT_DIR" output -raw namespace 2>/dev/null)"
   verify_item_and_s3 "$user_id" "$endpoint" "$ns"
-  retire_legacy_aws_key
   verify_deployment
 }
 

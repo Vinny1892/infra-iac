@@ -174,7 +174,8 @@ detect_ssh_port() {
 # comando com "Backend configuration changed" e o -auto-approve nao tem como
 # responder. Ja custou o destroy dos helm releases uma vez: o `|| true` engoliu
 # a falha e o state seguiu com releases apontando para um cluster destruido.
-# O state real vive no S3, entao reconfigurar o backend local e inofensivo.
+# O state real vive no OCI Object Storage, entao reconfigurar apenas os
+# metadados locais do backend e inofensivo.
 tg_init() {
   terragrunt init -reconfigure --non-interactive >/dev/null
 }
@@ -187,6 +188,12 @@ provision_vm() {
   # IP reservado precisa existir antes da VM: seu endereco entra no user_data
   # (--tls-san) e e anexado a VNIC apos a criacao da instancia.
   cd "$OCI_UNIT_DIR/network/reserved_ip"
+  tg_init
+  terragrunt apply --auto-approve
+  # As portas publicas da vm-regulus (80/443 so da Cloudflare, Minecraft,
+  # TeamSpeak, honeypot) vivem num NSG anexado so a VNIC dela; a security list
+  # da subnet libera apenas a VCN. Sem o NSG a VM nasce sem ingress publico.
+  cd "$OCI_UNIT_DIR/network/nsg"
   tg_init
   terragrunt apply --auto-approve
 
@@ -793,19 +800,14 @@ fetch_kubeconfig() {
   echo "Kubeconfig salvo em $KUBECONFIG_PATH"
 }
 
-# Clean up stuck Terraform state locks and pending Helm releases
+# Limpa Helm releases pendentes. O lock de state (nativo do backend `oci`, um
+# objeto `<key>.lock` no bucket) nunca e removido automaticamente: o apply e o
+# destroy esperam ate 2 min com -lock-timeout e, se o lock persistir, falham.
+# force-unlock exige diagnostico e motivo registrado.
 cleanup_helms_state() {
-  echo "==> Limpando state locks e helm releases pendentes..."
+  echo "==> Limpando helm releases pendentes..."
   cd "$SCRIPT_DIR/helms"
   tg_init
-
-  # Force-unlock any stuck state lock
-  local lock_id
-  lock_id=$(K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt plan 2>&1 | grep -oP 'ID:\s+\K[a-f0-9-]+' | head -1) || true
-  if [ -n "${lock_id:-}" ]; then
-    echo "  Removendo state lock $lock_id..."
-    terragrunt force-unlock -force "$lock_id" 2>/dev/null || true
-  fi
 
   # Clean up pending-install/pending-upgrade helm releases
   for ns in metallb-system cert-manager longhorn-system argocd; do
@@ -822,7 +824,7 @@ deploy_helms() {
   echo "==> Deploy helm releases (cert-manager, longhorn, argocd)..."
   cleanup_helms_state
   cd "$SCRIPT_DIR/helms"
-  K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt apply --auto-approve
+  K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt apply --auto-approve -lock-timeout=2m
 }
 
 bootstrap_backup_secrets() {
@@ -861,7 +863,7 @@ restore_minecraft_data() {
   # Restaura o backup que o pre-destroy registrou, NAO "o mais recente".
   #
   # O catalogo do Longhorn e populado por uma sincronizacao assincrona a partir
-  # do S3, e num cluster recem-criado ele comeca vazio e vai enchendo. A versao
+  # do backupstore (OCI), e num cluster recem-criado ele comeca vazio e vai enchendo. A versao
   # anterior esperava aparecer QUALQUER backup do minecraft e pegava o mais novo
   # da lista — que, no meio da sincronizacao, e o mais novo dos que ja chegaram,
   # nao o mais novo que existe.
@@ -890,6 +892,13 @@ restore_minecraft_data() {
   echo "==> Aguardando o backup $wanted_backup aparecer no catalogo..."
   local backup_url=""
   for i in $(seq 1 60); do
+    # O BackupTarget (OCI) faz poll a cada 6h para caber na franquia de
+    # requisicoes; sem pedir sync, o catalogo de um cluster recem-criado so
+    # chegaria no proximo timer. A cada minuto, pede de novo.
+    if [ $(( (i - 1) % 6 )) -eq 0 ]; then
+      "${kubectl_cmd[@]}" -n longhorn-system patch backuptarget default --type merge \
+        -p "{\"spec\":{\"syncRequestedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" >/dev/null
+    fi
     backup_url=$("${kubectl_cmd[@]}" -n longhorn-system get backups.longhorn.io \
       "$wanted_backup" -o jsonpath='{.status.url}' 2>/dev/null || true)
     local state
@@ -905,7 +914,7 @@ restore_minecraft_data() {
   if [ -z "$backup_url" ]; then
     echo "ERROR: o backup $wanted_backup nao apareceu Completed no catalogo em 10 min."
     echo "  Recusando restaurar outro backup no lugar dele, e recusando criar"
-    echo "  volume vazio. Verifique o backupstore no S3 antes de prosseguir."
+    echo "  volume vazio. Verifique o backupstore na OCI (lab-longhorn-backup) antes de prosseguir."
     exit 1
   fi
   echo "  encontrado: $backup_url"
@@ -1067,13 +1076,7 @@ destroy() {
     echo "==> Destruindo helm releases..."
     cd "$SCRIPT_DIR/helms"
     tg_init
-    # Force-unlock before destroy too
-    local lock_id
-    lock_id=$(K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt plan 2>&1 | grep -oP 'ID:\s+\K[a-f0-9-]+' | head -1) || true
-    if [ -n "${lock_id:-}" ]; then
-      terragrunt force-unlock -force "$lock_id" 2>/dev/null || true
-    fi
-    if ! K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt destroy --auto-approve; then
+    if ! K3S_OCI_KUBECONFIG="$KUBECONFIG_PATH" terragrunt destroy --auto-approve -lock-timeout=2m; then
       echo "AVISO: destroy dos helm releases falhou. Coletando diagnostico..."
       local kc=(kubectl --kubeconfig "$KUBECONFIG_PATH" -n longhorn-system)
       "${kc[@]}" get jobs 2>/dev/null || true

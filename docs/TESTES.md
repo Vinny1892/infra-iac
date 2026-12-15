@@ -25,7 +25,7 @@ Versões relevantes:
 
 | Ferramenta | Versão |
 |---|---|
-| Terraform | >= 1.9.2 |
+| Terraform | >= 1.14.9 |
 | Go | 1.22 |
 | Terratest | v0.46.16 |
 | tflint | latest |

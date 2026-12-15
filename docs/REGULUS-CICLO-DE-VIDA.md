@@ -92,7 +92,7 @@ flowchart TD
         P4["buscar kubeconfig"]
         P5["helms: metallb, cert-manager,<br/>longhorn, argocd"]
         P6["bootstrap de secrets"]
-        P7["restaurar Minecraft<br/>do backup em S3"]
+        P7["restaurar Minecraft<br/>do backup na OCI<br/>(lab-longhorn-backup)"]
         P8["root app-of-apps"]
         P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> P7 --> P8
     end
@@ -133,8 +133,12 @@ dedicado de 100 GB em vez do disco de boot
    O `pre-destroy` cria um Job, espera `condition=complete` e aborta o destroy
    inteiro se ele falhar
    (`oci/tenancy/regulus/us_ashburn_1/applications/k3s/pre-destroy.sh:16-36`).
-   O backup vive em **AWS S3**, não na OCI — por isso sobrevive à destruição da
-   tenancy inteira.
+   O backup vive no **OCI Object Storage** (bucket `lab-longhorn-backup`, S3-compat,
+   versionado), fora do cluster e das VMs — por isso sobrevive ao destroy do
+   cluster. Ele **não** sobrevive à destruição da tenancy: até dezembro/2026 vivia
+   no AWS S3, que cobria esse caso; a troca foi feita para eliminar a chave AWS
+   (migração S3 → OCI, card `t_4714b1d4`). O restore força a sincronização do
+   catálogo com `spec.syncRequestedAt`, porque o `pollInterval` é de 6 h.
 
 2. **O restore se recusa a criar volume vazio.** Se nenhum backup `Completed` for
    encontrado no catálogo, o deploy falha em vez de subir um mundo novo
@@ -438,7 +442,7 @@ flowchart LR
     ES["ExternalSecret<br/>(git)"]
     K["Secret nativo<br/>reconciliado"]
     BS["bootstrap-longhorn-backup.sh"]
-    LH["Secret longhorn-aws-backup"]
+    LH["Secret longhorn-oci-backup"]
 
     OP --> TG --> SEC --> CSS --> ES --> K
     BS --> LH
@@ -460,11 +464,31 @@ por desenho, para impedir acesso cruzado.
 
 ### Por que o Longhorn ficou de fora
 
-`restore_minecraft_data` precisa da credencial S3 para ler o catálogo de backups,
+`restore_minecraft_data` precisa da credencial S3-compat da OCI
+(`Lab-IAC/Longhorn OCI Object Storage`) para ler o catálogo de backups,
 e roda **antes** de `deploy_root_app` instalar o ESO
 (`oci/tenancy/regulus/us_ashburn_1/applications/k3s/deploy.sh:305-311`). Migrá-la
 faria um cluster recriado subir sem o mundo. O `bootstrap-longhorn-backup.sh`
-existe hoje só por causa dela — de três Secrets para um.
+existe hoje só por causa dela — de três Secrets para um. Ele só materializa o
+Secret `longhorn-oci-backup`; nunca cria usuário nem chave.
+
+### Backup do Longhorn na OCI (desde 14/12/2026)
+
+- `BackupTarget` em `s3://lab-longhorn-backup@us-ashburn-1/`, path-style,
+  `pollInterval: 6h0m0s`. Não baixe o poll: cada um lista o backupstore inteiro,
+  e 5 min dariam ~15× a franquia de 50 mil requisições/mês. Quem precisa do
+  catálogo na hora faz `patch backuptarget default` com `spec.syncRequestedAt`
+  (o `restore_minecraft_data` já faz).
+- **RecurringJob nunca no grupo `default`.** Todo volume sem job cai nele, e um
+  backup ali levaria VictoriaLogs, Grafana etc. para o bucket (~8 GB). Volume
+  entra em backup por grupo dedicado, com labels no PVC
+  (`recurring-job.longhorn.io/source: enabled` +
+  `recurring-job-group.longhorn.io/<grupo>: enabled`). É assim que o
+  `ai-memory-backups` vai para a OCI sem chave própria (trim 04:20, backup
+  04:30, `retain: 3`).
+- O Secret antigo `longhorn-aws-backup` (chave AWS) continua no cluster até o
+  desligamento do S3 (`t_0ebc3c63`), só para rollback: reverter o PR do
+  `BackupTarget` volta para o S3 sem chave nova.
 
 ### Armadilhas encontradas ao adotar
 

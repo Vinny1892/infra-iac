@@ -65,15 +65,19 @@ Nenhum agente recebe `BUCKET_UPDATE`, `BUCKET_DELETE`, `RETENTION_RULE_*`,
 k3s recebe statement. O teste `tests/unit/oci_object_storage_policy_test.go`
 garante isso no CI.
 
-**A única chave estática do lab** é a Customer Secret Key (CSK) do
+**A única chave estática do lab** (depois do card D) é a Customer Secret Key (CSK) do
 `longhorn-backup`. O Longhorn só fala S3, o k3s não tem workload identity e o
 principal do node está vetado (IMDS aberto aos pods). A CSK **não** é recurso
 Terraform, porque o segredo ficaria no state, que o Leo lê, e em todas as
 versões antigas do `lab-tfstate`. O script cria a CSK, grava no cofre e prova o
-caminho S3-compat **antes** de revogar a access key AWS legada. A sobreposição
-transitória ocorre só dentro da execução (ou até um rerun se o teste falhar),
-evita deixar o Longhorn sem credencial e termina com exatamente uma chave. Ele
-grava direto em
+caminho S3-compat. **Ele não revoga a access key AWS legada** (usuário
+`longhorn-backup-k3s`, item `Lab-IAC / Longhorn AWS S3 Backup`): o Longhorn do
+cluster ainda tem o `BackupTarget` no S3 com essa chave, o backup diário do
+ai-memory usa a mesma credencial e a cópia S3 → OCI depende dela. O apply
+termina com **duas** chaves coexistindo (1 OCI + 1 AWS legado). A revogação é
+do card D (`t_0ebc3c63`), só depois de cópia verificada, restore OCI aprovado,
+proteção validada, sete dias de backups na OCI e zero consumidores AWS. O
+script grava a CSK direto em
 `Lab-IAC / Longhorn OCI Object Storage`:
 
 | Campo | Conteúdo |
@@ -135,22 +139,18 @@ fora desta migração.
 1. `oci`, `op`, `jq`, `aws` e `mise` (ou `terragrunt`) no PATH.
 2. `OCI_TERRAFORM_AUTH` vazio ou `APIKey`, e a API key do profile
    `OCI_CLI_PROFILE` (padrão `DEFAULT`) autenticando.
-3. Profile AWS `personal` respondendo. **O state ainda vive no S3** e segue lá
-   até o card S (migração do state). O state desta unit nasce em
-   `infra-terraform-state-seila`, na key
-   `oci/tenancy/regulus/us_ashburn_1/identity/object-storage/terraform.tfstate`.
-   O card S precisa copiá-lo junto com os demais.
+3. Profile AWS `personal` respondendo. **À época deste apply**, o state ainda
+   vivia no backend S3 legado e precisava permanecer legível até a migração do
+   card S. Esta nota é histórica; o backend atual está documentado no
+   `root.hcl` e no `oci/README.md`.
 4. `op` com sessão e acesso ao vault `Lab-IAC`.
 5. `identity/leo` com plan **sem diff**. Este apply só lê o nome do dynamic
    group de lá.
-6. **IAM da AWS para aposentar a chave legada, provado de verdade:** com a
-   credencial ativa do profile `personal`, o script roda
-   `iam list-access-keys` no `longhorn-backup-k3s` e exige no máximo uma chave
-   ativa. Depois roda `iam delete-access-key` num id de sonda que não existe
-   (`AKIAZZZZZZZZZZZZZZZZ`). A AWS avalia a autorização antes de procurar a
-   chave. `NoSuchEntity` prova a permissão, e `AccessDenied` aborta. Nada é
-   apagado, a chave real não é tocada e nada é escrito na OCI até aqui. A
-   mensagem da AWS (com ARN e conta) não é impressa.
+6. **Chave AWS legada presente (só leitura):** com o profile `personal`, o
+   script roda `iam list-access-keys` no `longhorn-backup-k3s` e exige
+   **exatamente uma** chave ativa, porque o Longhorn e o ai-memory ainda
+   dependem dela. Nenhuma chamada de escrita à AWS. Se a listagem falhar ou a
+   contagem divergir, nada é escrito na OCI.
 7. Email do `longhorn-backup`: identity domains exigem email único. O script
    deriva `<seu-usuario>+longhorn-backup@<seu-domínio>` do email do usuário
    dono. Para usar outro, exporte `LONGHORN_BACKUP_USER_EMAIL`. Nada disso
@@ -170,8 +170,8 @@ fora desta migração.
    recém-criada, para não deixar chave órfã, e pede para rodar de novo.
 5. A credencial OCI faz HEAD/PUT/HEAD/DELETE pelo endpoint S3-compat. O trap do
    script enumera e apaga explicitamente a versão do objeto e o delete marker;
-   isso também roda se o teste falhar no meio. Só depois do teste funcional a
-   chave AWS é revogada e seu item é arquivado.
+   isso também roda se o teste falhar no meio. A chave AWS legada e o item
+   dela **não são tocados**; a verificação final exige que continuem ativos.
 6. Resumo, sem segredo, OCID ou namespace:
 
 ```
@@ -179,7 +179,7 @@ fora desta migração.
 Terraform: 14 recursos convergentes; 0 alterar; 0 destruir
 Buckets: 3 privados; versioning/retention/lifecycle conferidos
 Policies: 3 conferidas pelo plan sem diff; lifecycle so com request.permission (forma documentada)
-Chaves estaticas ativas: 1 OCI; 0 AWS legado
+Chaves estaticas ativas: 1 OCI; 1 AWS legado (mantida ate o card D)
 1Password: 5/5 campos conferidos; teste S3-compat HEAD/PUT/GET/DELETE passou
 ```
 
@@ -198,11 +198,9 @@ Chaves estaticas ativas: 1 OCI; 0 AWS legado
 
 ## Rollback
 
-O state segue no S3. A chave AWS legada do Longhorn é revogada pelo apply. Por
-isso o rollback para a AWS **não** reativa chave antiga: exige uma nova access
-key AWS criada pelo dono **depois** de apagar a CSK OCI, mantendo no máximo uma
-chave ativa. O caminho preferido é corrigir para frente no card de cutover.
-O rollback dos recursos OCI também é ação do dono:
+O state segue no S3 e a chave AWS legada do Longhorn continua ativa, então o
+rollback para a AWS não exige chave nova: basta não trocar o `BackupTarget`. O
+rollback dos recursos OCI é ação do dono:
 
 1. **CSK:** `oci iam customer-secret-key delete --user-id <longhorn-backup> --customer-secret-key-id <id> --force`
    e arquivar o item `Lab-IAC/Longhorn OCI Object Storage`.
@@ -223,15 +221,13 @@ O rollback dos recursos OCI também é ação do dono:
 
 ## Riscos residuais
 
-- **Janela de cutover do Longhorn:** depois de validar a OCI, o apply revoga a
-  chave AWS para terminar com uma chave estática ativa. Do apply até o card que troca o `BackupTarget` e o
-  Secret para a OCI, os backups do Longhorn para o S3 falham e nenhum
+- **Duas chaves estáticas ativas até o card D:** a CSK OCI e a access key AWS
+  legada coexistem. É intencional: revogar a AWS antes do cutover quebraria os
+  backups do Longhorn e do ai-memory e a cópia S3 → OCI. Do apply até o card que
+  troca o `BackupTarget` e o Secret para a OCI, nenhum
   `deploy.sh deploy`/`helms-only` deve rodar, porque o bootstrap agora só
-  materializa a credencial OCI. Os dados antigos continuam no S3 e a cópia usa
-  o profile `personal`, não a chave revogada. Mantenha a janela curta e agende
-  o apply junto do card de cutover.
-- A CSK não expira. Rotação futura precisa de runbook próprio; este cutover
-  proíbe sobreposição e mantém exatamente uma chave estática ativa.
+  materializa a credencial OCI.
+- A CSK não expira. Rotação futura precisa de runbook próprio.
 - O uid do Leo alcança o `Lab-IAC` pela Service Account do 1Password (R1, já
   aceito), e quem lê Secrets em `longhorn-system` lê a CSK.
 - Com a CSK vazada, o atacante apaga ou sobrescreve o backupstore. O versioning

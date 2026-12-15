@@ -62,7 +62,7 @@ make test     # Run molecule tests
 
 ```
 infra-iac/
-├── root.hcl                    # Global Terragrunt config (S3 backend defaults)
+├── root.hcl                    # Global Terragrunt config (backend `oci` nativo: bucket `lab-tfstate`, lock nativo)
 ├── atoms/                      # Single-purpose Terraform modules
 │   ├── aws/
 │   │   ├── network/vpc/
@@ -108,7 +108,7 @@ infra-iac/
 
 ### Terragrunt Configuration Hierarchy
 
-- `root.hcl` — S3 backend defaults (bucket, DynamoDB lock table, encryption)
+- `root.hcl` — backend `oci` nativo (bucket `lab-tfstate`, lock nativo, auth por `OCI_TERRAFORM_AUTH`)
 - `_region.hcl` — Per-region provider generation (AWS us-east-1). Sets region + provider config via inheritance
 - `_provider.hcl` — Per-cloud provider generation (GCP, OCI)
 - `terragrunt.hcl` — Single file per unit containing `include`, `dependency`, `inputs`, and `generate "main"` with all Terraform code inline
@@ -140,13 +140,14 @@ Managed via Terragrunt `dependency` blocks (automatic ordering with `run-all`):
 
 ### Terraform Backend
 
-All state stored in S3 with DynamoDB locking (configured in `root.hcl`):
-- Bucket: `infra-terraform-state-seila` (primary)
-- Lock table: `infra-terraform-lock-table`
-- Region: `us-east-1`
-- AWS Profile: `personal`
-- State keys auto-generated from directory path (`path_relative_to_include()`)
-- Some units override the key to preserve legacy state paths
+Todo o state (OCI, AWS, GCP) fica no OCI Object Storage, com backend `oci` nativo (`root.hcl`):
+- Bucket `lab-tfstate` (`us-ashburn-1`, versioning). Bucket e policies ficam na unit `identity/object-storage`, que só o dono aplica.
+- Lock nativo `<key>.lock` (If-None-Match), sem tabela. Lock ocupado → `-lock-timeout` ou `Error acquiring the state lock`. `force-unlock` só depois de diagnóstico e com motivo registrado, nunca em script.
+- Auth: `get_env("OCI_TERRAFORM_AUTH","APIKey")`. No mercurio é `InstancePrincipal`, sem chave; o dono usa `APIKey`.
+- Namespace via `scripts/oci-objectstorage-namespace.sh` (ou `OCI_OBJECTSTORAGE_NAMESPACE`), nunca no git.
+- State keys geradas pelo caminho do diretório (`path_relative_to_include()`), iguais às do S3. Algumas units sobrescrevem a key para manter paths legados.
+- O Leo não tem `OBJECT_VERSION_DELETE`.
+- Nota histórica: até 14/12/2026 o state ficava no S3 `infra-terraform-state-seila` + DynamoDB `infra-terraform-lock-table`, congelados como rollback até o card D. O rollback está em `oci/README.md`, seção "State do Terraform".
 
 ### Special Cases
 
@@ -332,7 +333,7 @@ O script `deploy.sh`:
 7. Verifica o cluster
 
 O script lida automaticamente com:
-- State locks presos (force-unlock antes de apply/destroy)
+- Lock de state ocupado: apply/destroy dos helms com `-lock-timeout=2m`; se persistir, falha. Sem force-unlock automático
 - Helm releases em estado pendente (limpa secrets pendentes)
 
 O script `pre-destroy.sh` é chamado automaticamente pelo `destroy` e limpa:
@@ -402,15 +403,63 @@ funcionar. Corrigido no cofre em 05/09/2026 (419 bytes; o 1Password preserva o
 `\n` final, não apara). Ao criar ou consumir chave privada num campo desses,
 valide com `ssh-keygen -lf` antes de confiar.
 
+### Caminho de administração: SSH e API do k3s só pela VCN
+
+**A security list não abre SSH (62222) nem a API do k3s (6443) para a internet.** `ssh_allowed_cidr` da unit `network/vcn` é o CIDR da VCN, e a 6443 não tem regra pública: as duas só respondem pela regra `10.20.0.0/16`. Pelo IP público, SSH e `kubectl` dão **timeout** (não "connection refused") — sintoma de security list, não de sshd parado.
+
+Os dois caminhos de administração:
+
+- **Mercurio (agentes e automação).** Ele está na VCN, então fala com regulus e danebola pelos IPs privados. `deploy.sh`, `pre-destroy.sh` e `get-kubeconfig.sh` usam `instance_private_ip`, e o kubeconfig `~/.kube/k3s-oci.yaml` aponta para `https://<IP privado>:6443` (o IP privado e o `127.0.0.1` já estão no certificado da API; o k3s os inclui sozinho). Gere-o com `K3S_USE_MERCURIO_KEY=true bash get-kubeconfig.sh`, que só substitui o arquivo em uso depois de o novo responder a `kubectl get nodes`.
+- **OCI Bastion (operador, de fora).** Unit `network/bastion`, serviço gratuito, endpoint privado na subnet das VMs. Use sessão de **port forwarding**, não *managed SSH*: esta não depende do plugin Bastion do agente, que no Ubuntu aarch64 aparece `STOPPED`. O jeito mais simples é um túnel até a 62222 do mercurio e, de lá, tudo como agente; para `kubectl` direto do notebook, túnel até a 6443 da vm-regulus:
+
+```bash
+BASTION_ID=$(cd oci/tenancy/regulus/us_ashburn_1/network/bastion && terragrunt output -raw bastion_id)
+ALVO=$(cd oci/tenancy/regulus/us_ashburn_1/applications/compute/vm && terragrunt output -raw instance_private_ip)
+ssh-keygen -t ed25519 -N "" -f /tmp/bastion_sessao      # chave descartável da sessão (ed25519 ou RSA)
+# DUAS sessões, uma por porta de destino (cada sessão encaminha uma só):
+for PORTA in 62222 6443; do
+  oci bastion session create-port-forwarding --bastion-id "$BASTION_ID" \
+    --target-private-ip "$ALVO" --target-port "$PORTA" \
+    --ssh-public-key-file /tmp/bastion_sessao.pub --session-ttl 10800 \
+    --wait-for-state SUCCEEDED --wait-for-state FAILED
+done
+# O id de cada sessão sai em .data.resources[].identifier do work request;
+# `oci bastion session get --session-id <id>` devolve o comando do túnel.
+# Abra os DOIS túneis ao mesmo tempo, cada um em seu terminal (ou com -f):
+ssh -i /tmp/bastion_sessao -o IdentitiesOnly=yes -N -L 62222:"$ALVO":62222 -p 22 <sessao-62222>@host.bastion.us-ashburn-1.oci.oraclecloud.com
+ssh -i /tmp/bastion_sessao -o IdentitiesOnly=yes -N -L 6443:"$ALVO":6443 -p 22 <sessao-6443>@host.bastion.us-ashburn-1.oci.oraclecloud.com
+# Com os dois de pé: o get-kubeconfig busca o arquivo pela 62222 local (SSH,
+# com a chave do mercurio — a vm-regulus não aceita a Pessoal) e valida com
+# kubectl pela 6443 local.
+K3S_USE_MERCURIO_KEY=true REGULUS_SSH_HOST=127.0.0.1 REGULUS_SSH_PORT=62222 \
+  K3S_API_SERVER=https://127.0.0.1:6443 bash get-kubeconfig.sh
+```
+
+**Quem aplica a unit `network/bastion` é o operador**, com a chave de API dele: criar Bastion e sessão exige `manage bastion-family`, que o instance principal do mercurio não tem — e não deve ganhar só para isto.
+
+**Ordem de rollout (sem lock-out):** (1) kubeconfig do mercurio no IP privado; (2) aplicar `network/bastion`; (3) abrir sessão e provar `ssh` e `kubectl get nodes` pelo túnel; (4) só então aplicar `network/vcn` — o plan esperado é `0 to add, 1 to change, 0 to destroy`, só a security list. O plan reescreve o bloco inteiro de regras (o atributo é um *set*); compare o conjunto antes/depois, não as linhas.
+
+**Rollback:** reverter o commit e `terragrunt apply` em `network/vcn` — pelo mercurio (o instance principal tem `manage virtual-network-family`) ou, se nada mais responder, pelo console da OCI (*Networking → MainVCN → Security Lists → DefaultSecurityList*), que não depende de porta nenhuma. Por isso fechar a security list não tem como trancar ninguém fora: o canal de recuperação é a API da OCI, não a rede da VCN.
+
+**Armadilhas:**
+
+- **Do mercurio para o IP público da regulus também não passa.** O pacote sai pelo Internet Gateway e volta com o IP público do mercurio como origem, que não está em `10.20.0.0/16`. Qualquer kubeconfig, script ou MCP que ainda aponte para o IP público ou para `k3s.vinny.dev.br:6443` quebra no apply da security list — troque para o IP privado antes.
+- **O agent da danebola foi instalado com `K3S_URL` no IP público.** Ele continua funcionando porque o load balancer interno do agent guarda os endereços dos servers (`/var/lib/rancher/k3s/agent/etc/k3s-agent-load-balancer.json`, `ServerAddresses`), e eles são os privados. O `join_agent` agora passa o IP privado; uma reinstalação do agent corrige o `K3S_URL` herdado.
+- **`terragrunt output` nas units de compute precisa do 1Password** (o `ssh_authorized_keys` é resolvido no parse). No mercurio, `K3S_USE_MERCURIO_KEY=true` resolve a leitura. **Nunca** rode `plan`/`apply` de compute com essa variável sem conferir o plan: ela troca a chave declarada em metadata, e metadata força replacement.
+- **A sessão do Bastion é assíncrona.** `create-port-forwarding` devolve um *work request*, não a sessão: `--wait-for-state` só aceita `SUCCEEDED`/`FAILED`/`CANCELED` (com `ACTIVE` o CLI imprime o *usage* e sai), e o id da sessão vem em `.data.resources[] | select(."entity-type"=="SessionResource") | .identifier`. Mesmo `ACTIVE`, a sessão recusa a chave (`Permission denied (publickey)`) por alguns segundos; repita o `ssh` com `-o IdentitiesOnly=yes`. O `open_tunnel` do `scripts/oci-owner-apply.sh` já faz tudo isso e pode ser usado em modo biblioteca (`OCI_OWNER_APPLY_LIB_ONLY=1`).
+- **A vm-regulus criada pelo `deploy.sh` só autoriza a chave do mercurio.** A `op://Personal/Pessoal` é recusada pelo sshd dela; para provar o caminho pelo Bastion use `K3S_USE_MERCURIO_KEY=true` (chave `op://Lab-IAC/Mercurio SSH`).
+- O `iptables` das VMs continua aceitando 6443 e 62222 de qualquer origem: quem filtra é a security list. Mexer no iptables pelo user_data recriaria as VMs.
+
 ### Acesso SSH da Regulus e o honeypot na 22
 
 **O SSH real da `vm-regulus` fica na porta 62222. A porta 22 é do honeypot (Cowrie) e não dá acesso a nada.**
 
-A tenancy não tem mais IP residencial fixo, então `ssh_allowed_cidr` da unit `network/vcn` é `0.0.0.0/0`. O que substitui a restrição por CIDR:
+A porta 62222 só é alcançável pela VCN (seção anterior). As camadas:
 
 - porta alta — `ssh_port` na security list (`network/vcn`), `local.ssh_port` no user_data da VM (que libera o iptables) e `HARDENED_SSH_PORT` no `deploy.sh`; **os três precisam bater**;
 - `PasswordAuthentication no` + `PermitRootLogin no` via drop-in `/etc/ssh/sshd_config.d/99-regulus.conf`;
-- Cowrie ocupando a 22 como sensor.
+- security list: SSH real só de `10.20.0.0/16`; de fora, só via OCI Bastion;
+- Cowrie ocupando a 22 como sensor. A regra pública da 22 é da subnet, então também alcança a 22 do mercurio e da danebola — onde nada escuta (sshd na 62222) e a conexão é recusada. Fechar a 22 só nelas exige NSG por VNIC.
 
 **Criptografia pós-quântica no sshd: `bash deploy.sh ssh-crypto`.** O drop-in `/etc/ssh/sshd_config.d/10-pqc.conf` restringe o KEX a `sntrup761x25519-sha512@openssh.com` (o único pós-quântico do OpenSSH 9.6) e a host key a ed25519. Cliente sem sntrup761 (OpenSSH < 8.5, Go `x/crypto/ssh`, muitos apps de celular) não conecta mais. O nome começa com `10-` porque no sshd vale o primeiro valor lido. O modo usa o mesmo protocolo do `harden_ssh_port` (dead man's switch de 3 min, validação de fora positiva e negativa) e também roda no fim do `deploy`. Ao migrar as VMs para OpenSSH ≥ 9.9, troque para `mlkem768x25519-sha256`.
 
@@ -509,7 +558,7 @@ Confirmado em produção: o `hostPort` **preserva o IP de origem** do atacante (
 
 2. **SSH falha intermitente no `fetch_kubeconfig`** — VM ainda inicializando, SSH recusava conexão. Fix: loop de retry com `ConnectTimeout=10` e até 20 tentativas com sleep de 15s.
 
-3. **State locks presos no DynamoDB** — Runs anteriores falhavam e deixavam locks. Fix: `cleanup_helms_state()` tenta `terragrunt plan`, captura o lock ID via grep, e faz `force-unlock` antes de prosseguir.
+3. **State locks presos (histórico, era DynamoDB)** — Runs anteriores falhavam e deixavam locks, e o `cleanup_helms_state()` fazia `force-unlock` automático. Com o backend `oci` isso foi removido: apply/destroy dos helms usam `-lock-timeout=2m` e falham se o lock persistir. Lock preso = diagnóstico manual, com motivo registrado.
 
 4. **Helm releases em estado `pending-install`/`pending-upgrade`** — Helm falhou no meio e deixou secrets pendentes que bloqueiam re-runs. Fix: `cleanup_helms_state()` lista secrets com `owner=helm` e status != `deployed` em todos os namespaces relevantes e deleta.
 
@@ -531,7 +580,7 @@ Confirmado em produção: o `hostPort` **preserva o IP de origem** do atacante (
 
 13. **Plugin `Compute Instance Run Command` inexistente** — `configure_regulus_host` esperava o plugin ficar `RUNNING`, mas a API responde `400 Plugin ... not present for instance`. O erro era engolido por `2>/dev/null || true` e o laço exibia "status indisponivel" por 60 tentativas. Fix: configurar o host por SSH (o Terraform já injeta `ssh_authorized_keys`), eliminando a dependência do agente.
 
-14. **`Backend configuration changed` em qualquer unit** — o `.terragrunt-cache` guarda a config de backend de quando foi gerado; quando a cópia local envelhece em relação ao repositório, o Terraform recusa `apply`/`destroy`/`plan` e o `-auto-approve` não tem como responder. Bateu em `vcn`, `compute/vm` e `helms` no mesmo dia. Na `helms` o `|| true` engoliu a falha e o destroy dos releases não aconteceu, deixando o state apontando para um cluster destruído. Fix: função `tg_init` (`terragrunt init -reconfigure`) chamada antes de cada `apply`/`destroy`/`plan`. O state real vive no S3, então reconfigurar o backend local é inofensivo.
+14. **`Backend configuration changed` em qualquer unit** — o `.terragrunt-cache` guarda a config de backend de quando foi gerado; quando a cópia local envelhece em relação ao repositório, o Terraform recusa `apply`/`destroy`/`plan` e o `-auto-approve` não tem como responder. Bateu em `vcn`, `compute/vm` e `helms` no mesmo dia. Na `helms` o `|| true` engoliu a falha e o destroy dos releases não aconteceu, deixando o state apontando para um cluster destruído. Fix: função `tg_init` (`terragrunt init -reconfigure`) chamada antes de cada `apply`/`destroy`/`plan`. O state real vive no bucket `lab-tfstate`, então reconfigurar o backend local é inofensivo. Armadilha: a TF 1.14 não decodifica o `.terraform/terraform.tfstate` gravado pela 1.9.2/s3 (`assume_role_duration_seconds`), então sempre rode `init -reconfigure` primeiro.
 
 15. **`k3s-uninstall.sh` travando o destroy para sempre** — o uninstall roda `umount -f` nos mounts CSI do Longhorn; se o `longhorn-manager` já morreu, o `umount` entra em estado `D` (sono ininterrompível, imune a SIGKILL) e o comando **nunca retorna** — o `|| echo` do script jamais dispara. Observado: 28 minutos parado a um passo de destruir a VM. Fix: `timeout 300` no `ssh`. O uninstall é best-effort de qualquer forma — quem remove o cluster de fato é o destroy da instância logo abaixo.
 
@@ -610,4 +659,4 @@ O ArgoCD é **self-managed** via App of Apps (`selfHeal: true`, `ServerSideApply
 
 ### Terraform Version
 
-Requires Terraform >= v1.9.2. Primary AWS provider: `~> 5.0`. OCI provider: `~> 6.0`.
+Requires Terraform >= v1.14.9 (o backend `oci` exige >= 1.12). Primary AWS provider: `~> 5.0`. OCI provider: `~> 6.0`.

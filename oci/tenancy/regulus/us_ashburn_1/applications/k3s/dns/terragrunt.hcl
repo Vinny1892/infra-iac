@@ -16,7 +16,7 @@ generate "provider" {
   if_exists = "overwrite_terragrunt"
   contents  = <<EOF
 terraform {
-  required_version = ">= v1.9.2"
+  required_version = ">= 1.14.9"
   required_providers {
     cloudflare = {
       source  = "cloudflare/cloudflare"
@@ -101,7 +101,7 @@ resource "cloudflare_ruleset" "http_config_settings" {
     action      = "set_config"
     description = "k3s origin TLS (strict + PQC no Traefik)"
     enabled     = true
-    expression  = "(http.host in {\"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\"})"
+    expression  = "(http.host in {\"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\" \"fortuna.vinny.dev.br\"})"
     ref         = "k3s-origin-full-strict"
 
     action_parameters {

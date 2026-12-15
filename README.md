@@ -116,10 +116,13 @@ terragrunt graph-dependencies
 
 ## Terraform backend
 
-All state in S3 + DynamoDB locking (`root.hcl`):
-- Bucket: `infra-terraform-state-seila`
-- Lock table: `infra-terraform-lock-table`
-- Region: `us-east-1`
+All state is stored in OCI Object Storage (`root.hcl`):
+- Native `oci` backend in bucket `lab-tfstate`, region `us-ashburn-1`
+- Native conditional-write locking; no external lock table
+- The Mercurio VM authenticates with instance principal (`OCI_TERRAFORM_AUTH=InstancePrincipal`), without a key
+- State keys keep their existing directory-based paths, including legacy overrides
+- Applies to every unit, AWS and GCP included (the AWS profile is still needed by the AWS provider, not by the state)
+- Historical note: until 2026-12-14 state lived in AWS S3 with a DynamoDB lock table. That copy stays frozen and untouched as the rollback source until the AWS shutdown card. Rollback procedure: `oci/README.md`, section "State do Terraform"
 
 ## Further reading
 

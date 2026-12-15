@@ -1,0 +1,38 @@
+# Backup diario do ai-memory sem chave propria (parecer t_785ee072, pergunta 3).
+#
+# O CronJob ai-memory-backup grava um tar por dia no PVC ai-memory-backups as
+# 04:00 UTC. Estes jobs levam esse volume para o BackupTarget (OCI): o trim
+# devolve os blocos dos tars ja apagados (sem ele, lixo entra no backup) e o
+# backup sobe so o delta, mantendo 3 backups remotos.
+#
+# Grupo DEDICADO, nunca `default`: todo volume sem recurring job cai no grupo
+# default, e um job ali faria backup de VictoriaLogs, Grafana, Cowrie... (~8 GB)
+# e estouraria a franquia do Object Storage. O PVC entra no grupo pelos labels
+# em argocd/manifests/ai-memory/pvc.yaml.
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: ai-memory-trim
+  namespace: longhorn-system
+spec:
+  task: filesystem-trim
+  cron: "20 4 * * *"
+  groups:
+    - ai-memory-backup
+  retain: 0
+  concurrency: 1
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: ai-memory-backup
+  namespace: longhorn-system
+spec:
+  task: backup
+  cron: "30 4 * * *"
+  groups:
+    - ai-memory-backup
+  retain: 3
+  concurrency: 1
+  labels:
+    app: ai-memory

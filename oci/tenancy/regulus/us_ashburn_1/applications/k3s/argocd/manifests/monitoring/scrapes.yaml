@@ -1,0 +1,64 @@
+# Scrapes que o chart victoria-metrics-k8s-stack nao cria e de que as regras
+# de vmrule-cluster-health.yaml dependem. Sem eles as regras de Longhorn,
+# ArgoCD e certificado simplesmente nunca disparam (serie inexistente nao
+# alerta) — por isso ArgoCDMetricsAbsent existe.
+#
+# Longhorn: o longhorn-manager expoe /metrics na porta "manager" (9500) do
+# Service longhorn-backend. A NetworkPolicy do chart do Longhorn so libera
+# pods do proprio Longhorn; a liberacao para o vmagent esta em
+# manifests/longhorn-backup-config/networkpolicy-metrics.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: longhorn-manager
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [longhorn-system]
+  selector:
+    matchLabels:
+      app: longhorn-manager
+  # O Service longhorn-backend aponta para os longhorn-manager de TODOS os
+  # nodes; cada manager so publica as metricas dos volumes do proprio node,
+  # entao o scrape tem de ir em cada endpoint (o padrao do VMServiceScrape).
+  endpoints:
+    - port: manager
+      path: /metrics
+      interval: 30s
+---
+# ArgoCD: o chart nao cria Service de metricas (controller.metrics.enabled
+# esta no default false), mas o pod do application-controller expoe a porta
+# "metrics" (8082) e a NetworkPolicy do chart do ArgoCD ja libera essa porta
+# para qualquer namespace. VMPodScrape evita mexer nos values do ArgoCD.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: argocd-application-controller
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [argocd]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: argocd-application-controller
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: cert-manager
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [cert-manager]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cert-manager
+      app.kubernetes.io/component: controller
+  endpoints:
+    - port: http-metrics
+      path: /metrics
+      interval: 60s

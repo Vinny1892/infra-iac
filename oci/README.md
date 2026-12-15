@@ -145,9 +145,52 @@ O shape padrão `VM.Standard.A1.Flex` (ARM Ampere) faz parte do Always Free tier
 - Até **4 OCPUs** e **24 GB RAM** gratuitos (podem ser divididos em múltiplas instâncias)
 - A configuração padrão usa 1 OCPU e 6 GB RAM
 
-## Backend
+## State do Terraform
 
-O state do Terraform é armazenado no mesmo bucket S3 da AWS (`infra-terraform-state-seila`), com keys no padrão:
+Todo o state do repositório (OCI, AWS e GCP) usa o backend `oci` nativo do
+Terraform (>= 1.12; o repo fixa 1.14.9) no bucket `lab-tfstate`, em
+`us-ashburn-1`. As keys seguem o caminho da unit (`path_relative_to_include()`):
 ```
 oci/tenancy/regulus/us_ashburn_1/{componente}/terraform.tfstate
+aws/accounts/personal/us_east_1/{componente}/terraform.tfstate
 ```
+
+- **Lock nativo:** o backend cria `<key>.lock` com escrita condicional; não há
+  tabela externa. Um segundo `plan`/`apply` na mesma unit espera
+  (`-lock-timeout`) ou falha com `Error acquiring the state lock`. Lock preso se
+  diagnostica antes; `force-unlock` só com o motivo registrado, nunca em script.
+- **Sem chave:** no mercurio, exporte `OCI_TERRAFORM_AUTH=InstancePrincipal`
+  (mesma variável do provider). O dono usa a API key do profile local (padrão
+  `APIKey`).
+- **Namespace fora do git:** o backend exige o namespace literal e o repo é
+  público; o `root.hcl` o obtém com `scripts/oci-objectstorage-namespace.sh`
+  (`OCI_OBJECTSTORAGE_NAMESPACE`, cache local ou `oci os ns get`).
+- **Histórico:** o bucket tem versioning e o Leo não tem
+  `OBJECT_VERSION_DELETE`; state sobrescrito ou apagado continua recuperável
+  como versão anterior (`oci os object list-object-versions`).
+- Ao trocar versão do Terraform ou backend, rode `terragrunt init -reconfigure`
+  antes de qualquer outro comando: o `.terraform/` gravado pela 1.9.2 com
+  backend s3 não é lido pela 1.14.
+
+### Migração do S3 (14/12/2026) e rollback
+
+Até 14/12/2026 o state vivia no S3 `infra-terraform-state-seila` (us-east-1),
+com lock na tabela DynamoDB `infra-terraform-lock-table` (nota histórica). A
+migração foi uma cópia crua de todos os objetos correntes para `lab-tfstate`,
+com as mesmas keys e sha256 conferido (inclusive states órfãos sem unit),
+seguida de `terragrunt init -reconfigure`, `state pull` com o mesmo sha256 e
+`plan` idêntico ao de antes em cada unit. O S3 e a tabela ficam **congelados e
+intocados** como cópia de rollback até o card de desligamento da AWS.
+
+Rollback:
+
+1. Congele applies.
+2. Restaure o `root.hcl` anterior (backend `s3`; a 1.14 continua falando s3).
+3. Se **nenhum apply** aconteceu desde a migração, basta
+   `terragrunt init -reconfigure` em cada unit e conferir que o `plan` não
+   ganhou diff.
+4. Se houve apply numa unit, copie o `terraform.tfstate` corrente da OCI para a
+   mesma key no S3 **e** apague o item `<bucket>/<key>-md5` da tabela DynamoDB
+   (senão o backend s3 recusa o state por digest diferente). Depois
+   `init -reconfigure` e `plan`.
+5. Nunca copie state por cima de um lock ativo.

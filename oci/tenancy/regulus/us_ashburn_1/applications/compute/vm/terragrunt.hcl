@@ -42,6 +42,17 @@ dependency "reserved_ip" {
   mock_outputs_allowed_terraform_commands = ["validate", "plan", "init", "output", "destroy"]
 }
 
+# Portas publicas da vm-regulus (80/443 so da Cloudflare, Minecraft, TeamSpeak,
+# honeypot). A security list da subnet so libera a VCN; ver network/nsg.
+dependency "nsg" {
+  config_path = "../../../network/nsg"
+
+  mock_outputs = {
+    nsg_ids = { "regulus-public" = "ocid1.networksecuritygroup.mock" }
+  }
+  mock_outputs_allowed_terraform_commands = ["validate", "plan"]
+}
+
 terraform {
   source = "../../../../../../../atoms/oci/compute/instance"
 }
@@ -96,6 +107,8 @@ inputs = {
 
   reserved_public_ip_id      = dependency.reserved_ip.outputs.public_ip_id
   reserved_public_ip_address = dependency.reserved_ip.outputs.public_ip_address
+
+  nsg_ids = [dependency.nsg.outputs.nsg_ids["regulus-public"]]
 
   user_data_base64 = base64encode(<<-EOF
     #!/bin/bash

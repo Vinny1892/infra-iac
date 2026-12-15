@@ -18,6 +18,12 @@ kind: PersistentVolumeClaim
 metadata:
   name: ai-memory-backups
   namespace: ai-memory
+  # Com `source` habilitado, o Longhorn copia os labels de recurring job do PVC
+  # para o volume (e remove os outros, inclusive o grupo `default`). O grupo
+  # ai-memory-backup tem so os RecurringJobs de trim + backup do ai-memory.
+  labels:
+    recurring-job.longhorn.io/source: enabled
+    recurring-job-group.longhorn.io/ai-memory-backup: enabled
   annotations:
     argocd.argoproj.io/sync-options: Prune=false
 spec:

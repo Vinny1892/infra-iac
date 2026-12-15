@@ -11,6 +11,7 @@ package unit
 // ou se uma segunda chave estatica aparecer no repo.
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -311,7 +312,6 @@ source "$1"
 PLAN_ONLY=1
 precheck() { :; }
 apply_unit() { :; }
-retire_legacy_aws_key() { touch "$2"; }
 ensure_customer_secret_key() { touch "$2"; }
 verify_deployment() { touch "$2"; }
 main
@@ -360,7 +360,7 @@ func TestOCILonghornLifecycleExpiresOnlyPreviousVersionsAndAbortsMultipart(t *te
 		"lifecycle do Longhorn nao pode apagar a versao atual")
 }
 
-func TestOCIPrecheckProvesLegacyAWSKeyCanBeRetiredBeforeOCIWrite(t *testing.T) {
+func TestOCIPrecheckChecksLegacyAWSKeyBeforeOCIWrite(t *testing.T) {
 	t.Parallel()
 	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
 	require.NoError(t, err)
@@ -368,78 +368,105 @@ func TestOCIPrecheckProvesLegacyAWSKeyCanBeRetiredBeforeOCIWrite(t *testing.T) {
 
 	precheckBody := regexp.MustCompile(`(?s)precheck\(\) \{(.*?)\n\}`).FindStringSubmatch(s)
 	require.Len(t, precheckBody, 2, "funcao precheck nao encontrada")
-	assert.Contains(t, precheckBody[1], "precheck_legacy_aws_key_retirement",
-		"precheck deve provar ListAccessKeys/DeleteAccessKey antes do apply OCI")
+	assert.Contains(t, precheckBody[1], "precheck_legacy_aws_key_kept",
+		"precheck deve conferir a chave AWS legada antes do apply OCI")
 
 	mainBody := regexp.MustCompile(`(?s)main\(\) \{(.*?)\n\}`).FindStringSubmatch(s)
 	require.Len(t, mainBody, 2, "funcao main nao encontrada")
 	assert.Less(t, strings.Index(mainBody[1], "precheck"), strings.Index(mainBody[1], "apply_unit"),
-		"precheck IAM precisa ocorrer antes de qualquer write OCI")
+		"precheck precisa ocorrer antes de qualquer write OCI")
 }
 
-// Executa precheck_legacy_aws_key_retirement com um `aws` falso. Devolve a
-// saida combinada, o erro e o log de chamadas do `aws`.
-func runAWSRetirementPrecheck(t *testing.T, listOut string, listRC int, deleteOut string, deleteRC int) (string, error, string) {
+// A chave AWS legada alimenta o Longhorn e o backup do ai-memory ate o card D
+// (t_0ebc3c63). O apply do dono nunca pode revoga-la nem arquivar o item.
+func TestOCIApplyNeverRetiresLegacyAWSKey(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
+	require.NoError(t, err)
+	s := string(script)
+	for _, forbidden := range []string{"delete-access-key", "update-access-key", "op item delete", "op item edit", "--archive"} {
+		assert.NotContains(t, s, forbidden, "apply do dono nao pode chamar %q", forbidden)
+	}
+	assert.NotContains(t, s, "retire_legacy_aws_key", "revogacao da chave legada pertence ao card D")
+	assert.Contains(t, s, "1 AWS legado", "resumo deve declarar a coexistencia 1 OCI + 1 AWS legado")
+	assert.NotContains(t, s, "0 AWS legado")
+}
+
+// Executa uma funcao da chave legada com `aws` e `op` falsos que registram cada
+// chamada. Devolve a saida combinada, o erro e o log de chamadas.
+func runLegacyKeyCheck(t *testing.T, fn, listOut string, listRC int, opRC int) (string, error, string) {
 	t.Helper()
-	calls := filepath.Join(t.TempDir(), "aws-calls")
+	calls := filepath.Join(t.TempDir(), "calls")
 	cmd := exec.Command("bash", "-c", `
 set -euo pipefail
 export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
 source "$1"
-CALLS="$2" LIST_OUT="$3" LIST_RC="$4" DELETE_OUT="$5" DELETE_RC="$6"
+CALLS="$2" LIST_OUT="$3" LIST_RC="$4" OP_RC="$5"
 aws() {
-  echo "$*" >>"$CALLS"
+  echo "AWS $*" >>"$CALLS"
   case "$*" in
     *"iam list-access-keys"*) printf '%s' "$LIST_OUT"; return "$LIST_RC" ;;
-    *"iam delete-access-key"*) printf '%s' "$DELETE_OUT" >&2; return "$DELETE_RC" ;;
     *) return 99 ;;
   esac
 }
+op() { echo "OP $*" >>"$CALLS"; return "$OP_RC"; }
 oci_cli() { echo "OCI_WRITE $*" >>"$CALLS"; return 99; }
-precheck_legacy_aws_key_retirement
+"$6"
 `, "bash", filepath.Join(repoRoot(t), ownerApplyScript), calls,
-		listOut, strconv.Itoa(listRC), deleteOut, strconv.Itoa(deleteRC))
+		listOut, strconv.Itoa(listRC), strconv.Itoa(opRC), fn)
 	out, err := cmd.CombinedOutput()
 	log, _ := os.ReadFile(calls)
 	return string(out), err, string(log)
 }
 
-func TestOCIPrecheckAWSRetirementPassesWhenDeleteIsAuthorized(t *testing.T) {
-	t.Parallel()
-	out, err, calls := runAWSRetirementPrecheck(t, "AKIALEGACYKEY0000001", 0,
-		"An error occurred (NoSuchEntity) when calling the DeleteAccessKey operation: not found", 254)
-	require.NoError(t, err, "IAM autorizado deve passar: %s", out)
-	assert.Contains(t, calls, "iam list-access-keys")
-	assert.Contains(t, calls, "iam delete-access-key")
-	assert.NotContains(t, calls, "--access-key-id AKIALEGACYKEY0000001",
-		"precheck nunca pode apagar a chave real")
+func assertNoLegacyWrites(t *testing.T, calls string) {
+	t.Helper()
+	assert.NotContains(t, calls, "delete-access-key")
+	assert.NotContains(t, calls, "update-access-key")
+	assert.NotContains(t, calls, "OP item delete")
+	assert.NotContains(t, calls, "OP item edit")
 	assert.NotContains(t, calls, "OCI_WRITE")
 }
 
-func TestOCIPrecheckAWSRetirementFailsWhenDeleteIsDenied(t *testing.T) {
+func TestOCILegacyAWSKeyKeptPassesWithOneActiveKey(t *testing.T) {
 	t.Parallel()
-	out, err, calls := runAWSRetirementPrecheck(t, "AKIALEGACYKEY0000001", 0,
-		"An error occurred (AccessDenied) when calling the DeleteAccessKey operation: User: arn:aws:iam::123456789012:user/owner is not authorized", 254)
-	require.Error(t, err, "DeleteAccessKey negado precisa abortar: %s", out)
-	assert.Contains(t, out, "DeleteAccessKey")
-	assert.NotContains(t, out, "arn:aws:iam::123456789012", "erro da AWS nao pode vazar ARN/conta")
-	assert.NotContains(t, out, "AKIALEGACYKEY0000001", "precheck nao imprime access key id")
-	assert.NotContains(t, calls, "OCI_WRITE")
+	for _, fn := range []string{"precheck_legacy_aws_key_kept", "verify_legacy_aws_key_kept"} {
+		t.Run(fn, func(t *testing.T) {
+			t.Parallel()
+			out, err, calls := runLegacyKeyCheck(t, fn, "AKIALEGACYKEY0000001", 0, 0)
+			require.NoError(t, err, "uma chave legada ativa deve passar: %s", out)
+			assert.Contains(t, calls, "iam list-access-keys")
+			assert.NotContains(t, out, "AKIALEGACYKEY0000001", "nao imprime access key id")
+			assertNoLegacyWrites(t, calls)
+		})
+	}
 }
 
-func TestOCIPrecheckAWSRetirementFailsWhenListIsDenied(t *testing.T) {
+func TestOCILegacyAWSKeyKeptFailsClosed(t *testing.T) {
 	t.Parallel()
-	out, err, calls := runAWSRetirementPrecheck(t,
-		"An error occurred (AccessDenied) when calling the ListAccessKeys operation", 254, "", 0)
-	require.Error(t, err, "ListAccessKeys negado precisa abortar: %s", out)
-	assert.NotContains(t, calls, "iam delete-access-key", "sem listar nao ha como escolher id inexistente")
-}
-
-func TestOCIPrecheckAWSRetirementFailsWithTwoActiveKeys(t *testing.T) {
-	t.Parallel()
-	out, err, _ := runAWSRetirementPrecheck(t, "AKIALEGACYKEY0000001	AKIALEGACYKEY0000002", 0,
-		"An error occurred (NoSuchEntity)", 254)
-	require.Error(t, err, "duas chaves ativas precisam abortar antes do apply: %s", out)
+	cases := map[string]struct {
+		listOut string
+		listRC  int
+		opRC    int
+	}{
+		"list-denied": {"An error occurred (AccessDenied) when calling the ListAccessKeys operation", 254, 0},
+		"no-key":      {"None", 0, 0},
+		"two-keys":    {"AKIALEGACYKEY0000001\tAKIALEGACYKEY0000002", 0, 0},
+	}
+	for _, fn := range []string{"precheck_legacy_aws_key_kept", "verify_legacy_aws_key_kept"} {
+		for name, c := range cases {
+			fn, name, c := fn, name, c
+			t.Run(fn+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				out, err, calls := runLegacyKeyCheck(t, fn, c.listOut, c.listRC, c.opRC)
+				require.Error(t, err, "%s precisa abortar: %s", name, out)
+				assertNoLegacyWrites(t, calls)
+			})
+		}
+	}
+	out, err, calls := runLegacyKeyCheck(t, "verify_legacy_aws_key_kept", "AKIALEGACYKEY0000001", 0, 1)
+	require.Error(t, err, "item legado ausente no 1Password precisa abortar: %s", out)
+	assertNoLegacyWrites(t, calls)
 }
 
 // Executa apply_unit com `tg` falso: o plan acusa mudanca (rc=2) ate o apply
@@ -456,7 +483,9 @@ source "$1"
 APPLIED="$2" SHOW_MODE="$3"
 PLAN_ONLY=0 ASSUME_YES=1 MAX_APPLY_ATTEMPTS=1
 sleep() { :; }
-creates='{"resource_changes":[{"address":"oci_objectstorage_bucket.a","change":{"actions":["create"]}}]}'
+creates="$(printf '%s\n' "$EXPECTED_CREATES" | jq -R . | jq -sc '{resource_changes: map({address: ., change: {actions: ["create"]}})}')"
+partial="$(printf '%s\n' "$EXPECTED_CREATES" | head -13 | jq -R . | jq -sc '{resource_changes: map({address: ., change: {actions: ["create"]}})}')"
+stranger='{"resource_changes":[{"address":"oci_objectstorage_bucket.a","change":{"actions":["create"]}}]}'
 replace='{"resource_changes":[{"address":"oci_objectstorage_bucket.tfstate","change":{"actions":["delete","create"]}}]}'
 tg() {
   case "$2" in
@@ -464,6 +493,8 @@ tg() {
     show)
       case "$SHOW_MODE" in
         creates) printf '%s\n' "$creates" ;;
+        partial) printf '%s\n' "$partial" ;;
+        stranger) printf '%s\n' "$stranger" ;;
         fail) return 1 ;;
         garbage-replace) printf 'INFO terragrunt: lendo config\n%s\n' "$replace" ;;
         garbage-creates) printf 'INFO terragrunt: lendo config\n%s\n' "$creates" ;;
@@ -489,7 +520,7 @@ func TestOCIPlanGuardAppliesOnlyCreates(t *testing.T) {
 
 func TestOCIPlanGuardFailsClosed(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"fail", "garbage-replace", "garbage-creates", "no-changes-key"} {
+	for _, mode := range []string{"fail", "garbage-replace", "garbage-creates", "no-changes-key", "partial", "stranger"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			out, err, applied := runPlanGuard(t, mode)
@@ -498,44 +529,6 @@ func TestOCIPlanGuardFailsClosed(t *testing.T) {
 			assert.Contains(t, out, "nada foi aplicado")
 		})
 	}
-}
-
-// aws falso para o ciclo de revogacao: a 1a listagem devolve a chave legada,
-// o delete funciona e as listagens seguintes seguem LIST_AFTER/LIST_AFTER_RC.
-const awsRetireStub = `
-aws() {
-  echo "$*" >>"$CALLS"
-  case "$*" in
-    *"iam list-access-keys"*)
-      if [[ ! -e "$CALLS.listed" ]]; then
-        touch "$CALLS.listed"; printf '%s' "${LIST_FIRST:-LEGACYKEYID0000001}"; return 0
-      fi
-      printf '%s' "$LIST_AFTER"; return "$LIST_AFTER_RC" ;;
-    *"iam delete-access-key"*) return 0 ;;
-    *) return 99 ;;
-  esac
-}
-op() { echo "OP $*" >>"$CALLS"; return 1; }
-`
-
-func TestOCIRetireLegacyAWSFailsClosedWhenRecheckFails(t *testing.T) {
-	t.Parallel()
-	calls := filepath.Join(t.TempDir(), "calls")
-	cmd := exec.Command("bash", "-c", `
-set -euo pipefail
-export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
-source "$1"
-CALLS="$2" LIST_AFTER="An error occurred (AccessDenied) when calling the ListAccessKeys operation" LIST_AFTER_RC=254
-`+awsRetireStub+`
-tg() { echo user-ocid; }
-oci_cli() { printf '%s' '{"data":[{"id":"k1","lifecycle-state":"ACTIVE"}]}'; }
-retire_legacy_aws_key
-`, "bash", filepath.Join(repoRoot(t), ownerApplyScript), calls)
-	out, err := cmd.CombinedOutput()
-	log, _ := os.ReadFile(calls)
-	require.Error(t, err, "re-listagem AWS falhando nao pode passar como 'sem chave ativa': %s", out)
-	assert.Contains(t, string(log), "iam delete-access-key", "controle: o delete precisa ter rodado")
-	assert.NotContains(t, string(log), "OP ", "item 1Password nao pode ser arquivado sem confirmar a revogacao")
 }
 
 func TestOCIVerifyDeploymentFailsClosedWhenAWSListFails(t *testing.T) {
@@ -603,7 +596,7 @@ func TestOCIFinalVerificationIsFailClosed(t *testing.T) {
 	assert.Contains(t, s, "AWS_REGION", "todos os campos do item 1Password devem ser validados")
 }
 
-func TestOCICutoverValidatesBeforeRetiringAWS(t *testing.T) {
+func TestOCICutoverValidatesCSKBeforeFinalVerification(t *testing.T) {
 	t.Parallel()
 	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
 	require.NoError(t, err)
@@ -613,18 +606,17 @@ func TestOCICutoverValidatesBeforeRetiringAWS(t *testing.T) {
 	require.Len(t, mainBody, 2, "funcao main nao encontrada")
 	createAt := strings.Index(mainBody[1], "ensure_customer_secret_key")
 	probeAt := strings.Index(mainBody[1], "verify_item_and_s3")
-	retireAt := strings.Index(mainBody[1], "retire_legacy_aws_key")
+	verifyAt := strings.Index(mainBody[1], "verify_deployment")
 	require.NotEqual(t, -1, createAt)
 	require.NotEqual(t, -1, probeAt)
-	require.NotEqual(t, -1, retireAt)
+	require.NotEqual(t, -1, verifyAt)
 	assert.Less(t, createAt, probeAt, "CSK deve ser criada antes do teste funcional")
-	assert.Less(t, probeAt, retireAt, "AWS so pode ser revogada depois do teste S3-compat")
+	assert.Less(t, probeAt, verifyAt, "verificacao final depois do teste S3-compat")
 
-	retireBody := regexp.MustCompile(`(?s)retire_legacy_aws_key\(\) \{(.*?)\n\}`).FindStringSubmatch(s)
-	require.Len(t, retireBody, 2, "funcao retire_legacy_aws_key nao encontrada")
-	assert.Contains(t, retireBody[1], `oci_count == 1`, "cutover deve exigir uma CSK OCI validada")
-	assert.NotContains(t, retireBody[1], "aws_count + oci_count <= 1",
-		"coexistencia transitoria e necessaria para rollback seguro")
+	verifyBody := regexp.MustCompile(`(?s)verify_deployment\(\) \{(.*?)\n\}`).FindStringSubmatch(s)
+	require.Len(t, verifyBody, 2, "funcao verify_deployment nao encontrada")
+	assert.Contains(t, verifyBody[1], "verify_legacy_aws_key_kept",
+		"verificacao final exige a chave AWS legada ainda ativa (coexistencia)")
 }
 
 func TestOCIS3ProbeCleansAllVersions(t *testing.T) {
@@ -642,20 +634,78 @@ func TestOCIS3ProbeCleansAllVersions(t *testing.T) {
 
 // Comportamento: se o teste S3-compat falhar no meio, o trap de EXIT ainda
 // apaga a versao e o delete marker do objeto de verificacao, por version-id.
+// "array" e a forma real do OCI CLI 3.x ({"data":[...]} com versoes,
+// {"prefixes":[]} sem); "items" e a forma paginada antiga.
 func TestOCIS3ProbeFailureStillDeletesVersions(t *testing.T) {
 	t.Parallel()
-	root := repoRoot(t)
-	deleted := filepath.Join(t.TempDir(), "deleted")
+	for _, shape := range []string{"array", "items"} {
+		shape := shape
+		t.Run(shape, func(t *testing.T) {
+			t.Parallel()
+			out, deleted, err := runS3Probe(t, shape, "head-object", 0)
+			require.Error(t, err, "falha no HEAD do objeto precisa abortar: %s", out)
+			body, readErr := os.ReadFile(deleted)
+			require.NoError(t, readErr, "trap nao apagou nenhuma versao: %s", out)
+			assert.Equal(t, "v-data\nv-marker\n", string(body), "trap precisa apagar versao e delete marker")
+			assert.NotContains(t, out, "Falha ao limpar", "cleanup precisa reconhecer a lista vazia depois de apagar")
+		})
+	}
+}
+
+// Comportamento: CSK recem-criada responde 403 por alguns minutos. O HEAD do
+// bucket repete ate propagar; esgotadas as tentativas, aborta sem PUT.
+func TestOCIS3ProbeWaitsForCSKPropagation(t *testing.T) {
+	t.Parallel()
+
+	out, _, err := runS3Probe(t, "array", "", 2)
+	require.NoError(t, err, "CSK que propaga na 3a tentativa precisa passar: %s", out)
+	assert.Contains(t, out, "propagacao do IAM, tentativa 2/3")
+
+	out, _, err = runS3Probe(t, "array", "", 3)
+	require.Error(t, err, "CSK que nunca propaga precisa abortar: %s", out)
+	assert.Contains(t, out, "CSK S3-compat nao consegue ler o bucket")
+	assert.NotContains(t, out, "PUT_CALLED", "sem acesso de leitura nao pode haver PUT")
+}
+
+func TestOCIS3ProbeBodyIsRegularFile(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), ownerApplyScript))
+	require.NoError(t, err)
+	assert.NotContains(t, string(script), "--body /dev/null", `aws CLI recusa /dev/null: "Blob values must be a path to a file"`)
+
+	out, _, err := runS3Probe(t, "array", "", 0)
+	require.NoError(t, err, "probe completo precisa passar: %s", out)
+	assert.Contains(t, out, "PUT_CALLED body=regular")
+}
+
+// runS3Probe executa verify_item_and_s3 com aws/oci_cli simulados. failOp faz
+// essa operacao s3api falhar; headFailures faz o head-bucket responder 403 as
+// N primeiras vezes (de 3 tentativas, sem sleep).
+func runS3Probe(t *testing.T, shape, failOp string, headFailures int) (string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	deleted := filepath.Join(dir, "deleted")
 	cmd := exec.Command("bash", "-c", `
 set -euo pipefail
-export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1
+export OCI_OBJECT_STORAGE_SCRIPT_LIB_ONLY=1 S3_PROPAGATION_ATTEMPTS=3 S3_PROPAGATION_SLEEP=0
 source "$1"
-DELETED="$2"
+DELETED="$2"; SHAPE="$3"; FAIL_OP="$4"; HEAD_FAILURES="$5"; HEADS="$6/heads"; CALLS="$6/calls"
 item_json() { printf '%s' '{"fields":[{"label":"username","value":"k1"},{"label":"password","value":"s"},{"label":"AWS_ENDPOINTS","value":"https://ns.compat.objectstorage.us-ashburn-1.oraclecloud.com"},{"label":"VIRTUAL_HOSTED_STYLE","value":"false"},{"label":"AWS_REGION","value":"us-ashburn-1"}]}'; }
 item_field_count() { echo 5; }
 aws() {
+  if [[ -n "$FAIL_OP" && "$*" == *"$FAIL_OP"* ]]; then return 1; fi
   case "$*" in
-    *head-object*) return 1 ;;
+    *head-bucket*)
+      echo x >>"$HEADS"
+      [[ "$(wc -l <"$HEADS")" -gt "$HEAD_FAILURES" ]] ;;
+    *put-object*)
+      local arg prev="" kind=missing
+      for arg in "$@"; do
+        if [[ "$prev" == "--body" ]]; then [[ -f "$arg" ]] && kind=regular || kind=special; fi
+        prev="$arg"
+      done
+      echo "PUT_CALLED body=$kind" >>"$CALLS"
+      [[ "$kind" == regular ]] ;;
     *) return 0 ;;
   esac
 }
@@ -664,7 +714,9 @@ oci_cli() {
     *"customer-secret-key list"*) printf '%s' '{"data":[{"id":"k1","lifecycle-state":"ACTIVE"}]}' ;;
     *list-object-versions*)
       if [[ -s "$DELETED" ]]; then
-        printf '%s' '{"data":{"items":[]}}'
+        [[ "$SHAPE" == array ]] && printf '%s' '{"prefixes":[]}' || printf '%s' '{"data":{"items":[]}}'
+      elif [[ "$SHAPE" == array ]]; then
+        jq -n --arg p "$ACTIVE_PROBE" '{data:[{name:$p,"version-id":"v-data"},{name:$p,"version-id":"v-marker","is-delete-marker":true}]}'
       else
         jq -n --arg p "$ACTIVE_PROBE" '{data:{items:[{name:$p,"version-id":"v-data"},{name:$p,"version-id":"v-marker","is-delete-marker":true}]}}'
       fi ;;
@@ -678,12 +730,10 @@ oci_cli() {
   esac
 }
 verify_item_and_s3 user https://ns.compat.objectstorage.us-ashburn-1.oraclecloud.com ns
-`, "bash", filepath.Join(root, ownerApplyScript), deleted)
+`, "bash", filepath.Join(repoRoot(t), ownerApplyScript), deleted, shape, failOp, fmt.Sprint(headFailures), dir)
 	out, err := cmd.CombinedOutput()
-	require.Error(t, err, "falha no HEAD do objeto precisa abortar: %s", out)
-	body, readErr := os.ReadFile(deleted)
-	require.NoError(t, readErr, "trap nao apagou nenhuma versao: %s", out)
-	assert.Equal(t, "v-data\nv-marker\n", string(body), "trap precisa apagar versao e delete marker")
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	return string(out) + string(calls), deleted, err
 }
 
 // Protecao dos buckets: versioning onde ha overwrite/delete, retention sem

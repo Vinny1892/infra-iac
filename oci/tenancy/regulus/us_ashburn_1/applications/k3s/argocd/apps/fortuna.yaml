@@ -1,0 +1,47 @@
+# Landing page publica da FORTUNA (https://fortuna.vinny.dev.br).
+#
+# Site estatico: nginx sem root servindo HTML/SVG de ConfigMaps. Sem PVC, sem
+# egress, sem LoadBalancer — usa o Traefik/cert-manager/external-dns que ja
+# existem, entao o custo incremental e zero. A fonte do conteudo e o repo
+# fortuna (docs/site/); a copia daqui e regenerada como descrito em
+# manifests/fortuna/configmap-site.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: fortuna
+  namespace: argocd
+  annotations:
+    # Depois do cert-manager-config (ClusterIssuer) e do traefik; nada de
+    # Longhorn nem ESO.
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: oci-workloads
+  source:
+    repoURL: https://github.com/Vinny1892/infra-iac.git
+    targetRevision: master
+    path: oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/fortuna
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: fortuna
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    # O namespace nasce com PSA restricted: o pod ja cumpre o perfil, e
+    # qualquer regressao (root, capability, privilegio) e recusada na admissao.
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/warn: restricted
+        pod-security.kubernetes.io/audit: restricted
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 2m

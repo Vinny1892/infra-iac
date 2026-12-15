@@ -14,18 +14,21 @@ victoria-metrics-operator:
       memory: 256Mi
 
 vmsingle:
-  # Desligado: o pod está travado em ContainerCreating desde 22/11 (staging
-  # path do CSI inválido — PVC não monta) e mantinha o app victoria-metrics
-  # em OutOfSync/Progressing. Sem ele o cluster perde histórico de MÉTRICAS
-  # (logs seguem no vlsingle). Retomar exige consertar o volume Longhorn
-  # antes de religar; o PVC vmsingle-vmks não é apagado por esta mudança.
-  enabled: false
+  # Religado em 14/12/2026 junto com vmagent/vmalert/alertmanager. Ficou
+  # desligado desde 22/11 porque o pod travou em ContainerCreating (staging
+  # path do CSI invalido). A causa era o multipathd capturando os discos do
+  # Longhorn, corrigida pelo blacklist do configure-hosts (PR #75); o mesmo
+  # defeito prendeu o vlsingle por 10 dias sem ninguem saber, porque com isto
+  # desligado o cluster nao tinha um unico alerta. O PVC antigo ja nao existe:
+  # este sobe vazio.
+  enabled: true
   spec:
     retentionPeriod: 14d
     resources:
+      # 2 nodes e ~30 targets: a serie ativa cabe com folga em 256Mi.
       requests:
-        cpu: 200m
-        memory: 512Mi
+        cpu: 100m
+        memory: 256Mi
       limits:
         cpu: 750m
         memory: 1Gi
@@ -35,7 +38,9 @@ vmsingle:
         - ReadWriteOnce
       resources:
         requests:
-          storage: 10Gi
+          # 5Gi x 2 replicas: o danebola tem ~23Gi agendaveis sobrando
+          # ((105G - 10.5G reservado) x 120% - 90G ja agendado).
+          storage: 5Gi
 
 vmcluster:
   enabled: false
@@ -93,18 +98,96 @@ vlagent:
 vtsingle:
   enabled: false
 
+# Alertas. As regras proprias (workload preso, volume, ArgoCD, backup, node,
+# certificado) vivem em manifests/monitoring/vmrule-cluster-health.yaml; os
+# scrapes extras (Longhorn, ArgoCD, cert-manager) em manifests/monitoring/.
 alertmanager:
-  enabled: false
+  enabled: true
+  spec:
+    # Rotas de VMAlertmanagerConfig valem para qualquer namespace: o alerta
+    # carrega o namespace do objeto quebrado, nao o do CR (monitoring). Com o
+    # matcher padrao do operator so alertas do namespace monitoring passariam.
+    disableNamespaceMatcher: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+  config:
+    route:
+      receiver: blackhole
+      group_by: [alertname, namespace]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        # Watchdog e InfoInhibitor disparam sempre por desenho: o primeiro
+        # prova que a cadeia vmalert -> alertmanager esta viva (a ponte do
+        # Telegram cobra a presenca dele), o segundo so serve para inibicao.
+        - matchers:
+            - alertname=~"Watchdog|InfoInhibitor"
+          receiver: blackhole
+    receivers:
+      - name: blackhole
+    inhibit_rules:
+      - source_matchers: [severity="critical"]
+        target_matchers: [severity="warning"]
+        equal: [alertname, namespace]
 
 vmalert:
-  enabled: false
+  enabled: true
+  spec:
+    evaluationInterval: 30s
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+
+defaultRules:
+  rules:
+    # Substituidos pelas regras proprias de manifests/monitoring/, que tem
+    # janela de 15 min, nome do pod/volume no alerta e texto em portugues.
+    # Manter os dois mandaria duas notificacoes para o mesmo incidente.
+    KubePodCrashLooping:
+      enabled: false
+    KubePodNotReady:
+      enabled: false
+    KubeContainerWaiting:
+      enabled: false
+    KubeDeploymentReplicasMismatch:
+      enabled: false
+    KubeStatefulSetReplicasMismatch:
+      enabled: false
+    KubeJobFailed:
+      enabled: false
+    KubeNodeNotReady:
+      enabled: false
+    # Com 2 nodes desiguais (2 e 1 OCPU) a soma dos requests nunca cabe no
+    # node menor: estes dois disparariam para sempre, sem acao possivel.
+    KubeCPUOvercommit:
+      enabled: false
+    KubeMemoryOvercommit:
+      enabled: false
+  groups:
+    # kubeScheduler/kubeControllerManager estao desligados (o K3s nao expoe os
+    # endpoints); sem scrape, os *Down destes grupos disparariam sempre.
+    kubernetes-system-scheduler:
+      enabled: false
+    kubernetes-system-controller-manager:
+      enabled: false
+    # Recording rules do scheduler: sem scrape, ficam sem dado e o
+    # RecordingRulesNoData do vmalert dispara para sempre.
+    kube-scheduler.rules:
+      enabled: false
 
 vmagent:
-  # Desligado junto com o vmsingle: sem ele não há remoteWrite destino, e a
-  # CR renderizada sem o campo é rejeitada pela validação da CRD
-  # (spec.remoteWrite must be of type array: "null"). Religar junto com o
-  # vmsingle quando o volume Longhorn for consertado.
-  enabled: false
+  # Religado com o vmsingle (o remoteWrite e preenchido pelo chart).
+  enabled: true
   spec:
     scrapeInterval: 30s
     resources:
@@ -117,6 +200,13 @@ vmagent:
         memory: 512Mi
     extraArgs:
       promscrape.streamParse: "true"
+      # No K3s o kubelet e o apiserver do node server sao o mesmo processo e
+      # o /metrics do kubelet da regulus devolve o registry inteiro (16,8 MB
+      # medidos em 14/12, igual ao do apiserver). Passou dos 16 MB padrao as
+      # 06:44 e os dois scrapes da regulus cairam (TargetDown,
+      # KubeletInstanceUnreachable). Com streamParse o custo de memoria nao
+      # cresce com o tamanho da resposta.
+      promscrape.maxScrapeSize: 64MiB
 
 # O kubelet repete estas tres metricas de container em /metrics/cadvisor e
 # /metrics/resource. Mantemos o resource endpoint pelas metricas pod_* e node_*
@@ -192,6 +282,9 @@ grafana:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
       external-dns.alpha.kubernetes.io/hostname: grafana-k3s.vinny.dev.br
+      # Rate limit por IP de cliente; o Middleware vive em
+      # manifests/monitoring/middleware-rate-limit.yaml (app monitoring-config).
+      traefik.ingress.kubernetes.io/router.middlewares: monitoring-rate-limit@kubernetescrd
     hosts:
       - grafana-k3s.vinny.dev.br
     tls:
@@ -201,12 +294,16 @@ grafana:
 
 prometheus-node-exporter:
   # Uso real observado: ~1m CPU / 30Mi por node. Rightsizing.
+  # Sem CPU limit de proposito: o scrape dispara os collectors em paralelo numa
+  # rajada curta e, com limit 100m, a cota CFS (10ms por janela de 100ms) era
+  # estourada em ~45% dos periodos (CPUThrottlingHigh firing nos 2 nodes em
+  # 2026-12-14/15). A media continua ~1m; o request garante a fatia no
+  # agendamento e o limit de memoria segue como teto contra vazamento.
   resources:
     requests:
       cpu: 10m
       memory: 32Mi
     limits:
-      cpu: 100m
       memory: 64Mi
 
 kube-state-metrics:

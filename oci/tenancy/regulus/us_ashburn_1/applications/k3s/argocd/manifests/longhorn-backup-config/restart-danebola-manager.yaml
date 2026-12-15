@@ -1,0 +1,180 @@
+# Restart one-shot do longhorn-manager da danebola (t_5b159b89).
+#
+# O pod longhorn-manager-wrfvl carrega o BackupStoreTimer orfao de 5m (ver
+# backup-target.yaml). So reiniciar o processo o mata; pollInterval 0s impede
+# que outro nasca. O restart aqui e GitOps, auditavel e nominal:
+# - Job normal com nome fixo, NAO hook: roda uma vez e fica Completed. Sem
+#   ttlSecondsAfterFinished de proposito, porque o selfHeal recriaria o Job
+#   apagado e reiniciaria o manager de novo.
+# - sync-wave 1: so depois do BackupTarget (wave 0) com pollInterval 0s. O
+#   script ainda confere o valor vivo e recusa se nao for 0s.
+# - RBAC por resourceNames: o token so le/apaga o pod longhorn-manager-wrfvl.
+#   Nao alcanca o manager da vm-regulus, instance-manager, engine, volumes,
+#   PVCs nem backups. Num cluster recriado o pod nao existe e o Job sai 0
+#   dizendo isso (nao ha timer orfao num manager recem-nascido).
+# - Antes de apagar exige o DaemonSet 2/2; depois espera voltar a 2/2. A janela
+#   sem controller na danebola e o tempo do pod novo subir (~1 min); engine e
+#   instance-manager seguem servindo I/O.
+#
+# Para outro restart no futuro, crie outro Job com outro nome fixo (pod alvo +
+# card) em vez de editar este: o spec.template de um Job e imutavel.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: longhorn-manager-restart
+  namespace: longhorn-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: longhorn-manager-restart
+  namespace: longhorn-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: ["longhorn-manager-wrfvl"]
+    verbs: ["get", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    resourceNames: ["longhorn-manager"]
+    verbs: ["get"]
+  - apiGroups: ["longhorn.io"]
+    resources: ["backuptargets"]
+    resourceNames: ["default"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: longhorn-manager-restart
+  namespace: longhorn-system
+subjects:
+  - kind: ServiceAccount
+    name: longhorn-manager-restart
+    namespace: longhorn-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: longhorn-manager-restart
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: longhorn-manager-restart-wrfvl-t5b159b89
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1500
+  template:
+    metadata:
+      labels:
+        app: longhorn-manager-restart
+    spec:
+      serviceAccountName: longhorn-manager-restart
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: restart
+          # Mesma imagem/digest do backup do Minecraft (card M8a).
+          image: alpine/k8s:1.33.1@sha256:7f8133af0dd210cb5b168f889c5bc77dd65ecc935f3e3cb72d1b98ff96bfed40
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              POD=longhorn-manager-wrfvl
+              NODE=danebola-vnic
+              lh() { kubectl -n longhorn-system "$@"; }
+
+              # DaemonSet pronto = todos os pods agendados Ready e Available,
+              # checado duas vezes seguidas para nao pegar status atrasado.
+              ds_ready() {
+                set -- $(lh get daemonset longhorn-manager -o \
+                  jsonpath='{.status.desiredNumberScheduled} {.status.numberReady} {.status.numberAvailable}')
+                echo "DaemonSet longhorn-manager desired=$1 ready=$2 available=$3"
+                [ "$1" -gt 0 ] && [ "$1" = "$2" ] && [ "$1" = "$3" ]
+              }
+              wait_ds_ready() {
+                ok=0
+                for _ in $(seq 1 60); do
+                  if ds_ready; then ok=$((ok + 1)); else ok=0; fi
+                  [ "$ok" -ge 2 ] && return 0
+                  sleep 10
+                done
+                return 1
+              }
+
+              poll=$(lh get backuptarget default -o jsonpath='{.spec.pollInterval}')
+              if [ "$poll" != "0s" ]; then
+                echo "ERRO: BackupTarget pollInterval=$poll; com timer ativo o restart nao resolve. Abortando sem tocar em nada." >&2
+                exit 1
+              fi
+
+              if ! wait_ds_ready; then
+                echo "ERRO: DaemonSet longhorn-manager nao esta 2/2 antes do restart. Abortando sem tocar em nada." >&2
+                exit 1
+              fi
+
+              if ! node=$(lh get pod "$POD" -o jsonpath='{.spec.nodeName}' 2>/tmp/get.err); then
+                if grep -q NotFound /tmp/get.err; then
+                  echo "Pod $POD nao existe (ja reiniciado ou cluster recriado): nao ha timer orfao a limpar."
+                  exit 0
+                fi
+                cat /tmp/get.err >&2
+                exit 1
+              fi
+              if [ "$node" != "$NODE" ]; then
+                echo "ERRO: $POD esta em '$node', nao em $NODE. Abortando sem tocar em nada." >&2
+                exit 1
+              fi
+
+              echo "Reiniciando $POD em $NODE (timer orfao do BackupTarget)."
+              lh delete pod "$POD" --wait=false
+              gone=false
+              for _ in $(seq 1 60); do
+                if ! lh get pod "$POD" >/dev/null 2>/tmp/get.err; then
+                  if grep -q NotFound /tmp/get.err; then gone=true; break; fi
+                  cat /tmp/get.err >&2
+                fi
+                sleep 5
+              done
+              if [ "$gone" != true ]; then
+                echo "ERRO: $POD nao terminou em 5 min." >&2
+                exit 1
+              fi
+
+              # O pod novo leva dezenas de segundos ate Ready; esperar antes de
+              # ler o status evita aceitar um 2/2 anterior a remocao.
+              sleep 20
+              if ! wait_ds_ready; then
+                echo "ERRO: DaemonSet longhorn-manager nao voltou a 2/2 em 10 min." >&2
+                exit 1
+              fi
+              echo "OK: $POD reiniciado e DaemonSet longhorn-manager de volta a 2/2."
+          env:
+            - name: HOME
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

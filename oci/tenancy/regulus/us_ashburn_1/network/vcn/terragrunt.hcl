@@ -55,21 +55,16 @@ inputs = {
     # aqui seria uma segunda fonte da verdade para brigar com o iptables de cada
     # host, que é onde a diferenciação por VM realmente acontece.
     { source = "10.20.0.0/16", protocol = "all", description = "Trafego interno da VCN (k3s entre nodes + administracao pelo mercurio)" },
-    { source = "0.0.0.0/0", protocol = "6", tcp_options = { min = 80, max = 80 } },
-    { source = "0.0.0.0/0", protocol = "6", tcp_options = { min = 443, max = 443 } },
-    # Minecraft Java. O RCON (25575) continua exclusivamente interno no K3s.
-    { source = "0.0.0.0/0", protocol = "6", tcp_options = { min = 25565, max = 25565 } },
-    # TeamSpeak 6. Web/SSH Query continuam exclusivamente internos.
-    { source = "0.0.0.0/0", protocol = "17", udp_options = { min = 9987, max = 9987 }, description = "TeamSpeak 6 - voz" },
-    { source = "0.0.0.0/0", protocol = "6", tcp_options = { min = 30033, max = 30033 }, description = "TeamSpeak 6 - transferencia de arquivo" },
-    # Sem regra publica para a 6443 (API do k3s): ela so responde pela VCN, pela
-    # regra acima. kubectl de fora da VCN passa por tunel do OCI Bastion.
-    #
-    # Honeypot: a 22 nao serve mais SSH real, o trafego cai no Cowrie (hostPort
-    # 22 -> containerPort 2222) no namespace honeypot. A security list e da
-    # subnet, entao a regra tambem alcanca a 22 do mercurio e da danebola, onde
-    # nenhum processo escuta nessa porta (sshd na 62222): a conexao e recusada.
-    # Fechar a 22 so nelas exige NSG por VNIC, nao esta lista.
-    { source = "0.0.0.0/0", protocol = "6", tcp_options = { min = 22, max = 22 }, description = "Honeypot Cowrie" },
+    # NENHUMA regra de 0.0.0.0/0 aqui. Esta lista vale para a subnet inteira —
+    # vm-regulus, danebola e mercurio —, entao uma porta aberta aqui abre nas
+    # tres: foi assim que a danebola virou um segundo origin HTTP sem proxy
+    # (Traefik DaemonSet com hostPort 80/443 nela tambem). Porta publica mora
+    # no NSG da VM que precisa dela (unit network/nsg):
+    #   - regulus-public: 80/443 so da Cloudflare; 25565, 9987/udp, 30033 e 22
+    #     (honeypot) do mundo;
+    #   - mercurio-public: 80/443 do mundo (mercurio.vinny.dev.br, DNS-only);
+    #   - danebola: sem NSG, so VCN.
+    # A 6443 (API do k3s) e a 62222 (SSH) so respondem pela VCN; de fora, tunel
+    # do OCI Bastion.
   ]
 }

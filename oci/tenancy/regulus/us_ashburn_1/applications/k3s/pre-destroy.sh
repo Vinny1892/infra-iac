@@ -17,7 +17,7 @@ VM_IP=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && terragrunt output -raw ins
 backup_minecraft_world() {
   # O destroy abaixo remove todos os PVCs. Para o mundo do Minecraft isso so e
   # seguro depois que o Job fizer save-all via RCON e o Longhorn confirmar que
-  # a copia remota no S3 terminou. Falha fechada: nao perder mundo silenciosamente.
+  # a copia remota (OCI Object Storage) terminou. Falha fechada: nao perder mundo silenciosamente.
   #
   # Em deploy parcial o root app ainda pode nao ter criado o PVC. Nesse caso nao
   # existe mundo montado neste cluster para salvar; o marcador local do ultimo
@@ -93,7 +93,7 @@ backup_minecraft_world() {
   # Registra QUAL backup foi feito, para o deploy restaurar exatamente este.
   #
   # Sem isto o restore escolhia "o mais recente do catalogo do Longhorn", e o
-  # catalogo e populado por uma sincronizacao assincrona a partir do S3. Num
+  # catalogo e populado por uma sincronizacao assincrona a partir da OCI. Num
   # cluster recem-criado ele comeca vazio e vai enchendo; o restore encontrava
   # uma lista PARCIAL, pegava o mais novo dela e seguia satisfeito.
   #

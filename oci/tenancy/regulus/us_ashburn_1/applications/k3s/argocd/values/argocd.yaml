@@ -1,6 +1,21 @@
 server:
   service:
     type: ClusterIP
+# O repo-server roda na danebola (1 OCPU dividida com o Minecraft, limits em
+# overcommit). Com o default do chart (timeout de 1s e resources vazio), a
+# liveness /healthz?full=true estourava o prazo sob contencao de CPU e o pod
+# reiniciava (14 restarts em 25d). O request de CPU da peso CFS ao container;
+# nao ha CPU limit de proposito, para nao criar throttling novo.
+repoServer:
+  livenessProbe:
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    timeoutSeconds: 5
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
 configs:
   params:
     server.insecure: true
