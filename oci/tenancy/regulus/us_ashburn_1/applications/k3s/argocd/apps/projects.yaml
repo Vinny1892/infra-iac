@@ -255,6 +255,9 @@ spec:
       kind: ClusterRoleBinding
     - group: scheduling.k8s.io
       kind: PriorityClass
+    # SC dedicada do backup do ai-memory (backupBlockSize 16Mi, t_a8024818).
+    - group: storage.k8s.io
+      kind: StorageClass
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
