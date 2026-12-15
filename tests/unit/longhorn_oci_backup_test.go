@@ -122,11 +122,11 @@ func TestAIMemoryBackupHasNoObjectStorageKey(t *testing.T) {
 	var pvcLabels map[string]any
 	for _, doc := range decodeYAMLDocs(t, filepath.Join(dir, "pvc.yaml")) {
 		meta := doc["metadata"].(map[string]any)
-		if meta["name"] == "ai-memory-backups" {
+		if meta["name"] == aiMemoryBackupPVC {
 			pvcLabels, _ = meta["labels"].(map[string]any)
 		}
 	}
-	require.NotNil(t, pvcLabels, "PVC ai-memory-backups precisa dos labels de recurring job")
+	require.NotNil(t, pvcLabels, "PVC ai-memory-backups-16mi precisa dos labels de recurring job")
 	assert.Equal(t, "enabled", pvcLabels["recurring-job.longhorn.io/source"])
 	assert.Equal(t, "enabled", pvcLabels["recurring-job-group.longhorn.io/ai-memory-backup"])
 	assert.NotContains(t, pvcLabels, "recurring-job-group.longhorn.io/default")
@@ -204,4 +204,58 @@ func TestAIMemoryBackupStorageClassUses16MiBBlocks(t *testing.T) {
 	}
 	annotations, _ := sc["metadata"].(map[string]any)["annotations"].(map[string]any)
 	assert.NotEqual(t, "true", annotations["storageclass.kubernetes.io/is-default-class"], "nao pode virar default")
+}
+
+func TestAIMemoryBackupPVCMigratedTo16MiBAndOldOneFrozen(t *testing.T) {
+	t.Parallel()
+	pvcs := aiMemoryPVCs(t)
+
+	cur := pvcs[aiMemoryBackupPVC]
+	require.NotNil(t, cur, "PVC novo do backup")
+	spec := cur["spec"].(map[string]any)
+	assert.Equal(t, aiMemoryBackupSC, spec["storageClassName"])
+	assert.Equal(t, "10Gi", spec["resources"].(map[string]any)["requests"].(map[string]any)["storage"])
+	meta := cur["metadata"].(map[string]any)
+	labels := meta["labels"].(map[string]any)
+	assert.Equal(t, "enabled", labels[longhornLabelSource])
+	assert.Equal(t, "enabled", labels[aiMemoryBackupGroup])
+	assert.Contains(t, meta["annotations"].(map[string]any)["argocd.argoproj.io/sync-options"], "Prune=false")
+
+	// O antigo continua no git (nao e apagado: card destrutivo separado), mas
+	// fora de qualquer grupo com job. O grupo inerte impede o Longhorn de
+	// coloca-lo no `default` quando o label do ai-memory-backup sai.
+	old := pvcs[aiMemoryFrozenPVC]
+	require.NotNil(t, old, "PVC antigo fica ate o card destrutivo (t_dbb51f73)")
+	oldMeta := old["metadata"].(map[string]any)
+	oldLabels := oldMeta["labels"].(map[string]any)
+	assert.Equal(t, "enabled", oldLabels[longhornLabelSource])
+	assert.Equal(t, "enabled", oldLabels[aiMemoryFrozenGroup])
+	assert.NotContains(t, oldLabels, aiMemoryBackupGroup, "volume antigo nao pode ter backup nem GC")
+	assert.NotContains(t, oldLabels, longhornDefaultGroup)
+	assert.Contains(t, oldMeta["annotations"].(map[string]any)["argocd.argoproj.io/sync-options"], "Prune=false")
+	assert.Equal(t, "longhorn", old["spec"].(map[string]any)["storageClassName"], "SC de PVC e imutavel")
+
+	// Nenhum RecurringJob pode morar no grupo inerte.
+	for _, doc := range decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "longhorn-backup-config", "recurring-jobs-ai-memory.yaml")) {
+		for _, g := range doc["spec"].(map[string]any)["groups"].([]any) {
+			assert.NotEqual(t, "ai-memory-frozen", g)
+		}
+	}
+}
+
+func TestAIMemoryBackupWritersUseNewPVC(t *testing.T) {
+	t.Parallel()
+	dir := k3sPath(t, "argocd", "manifests", "ai-memory")
+	// O tar e escrito pelo servidor (Deployment) e rotacionado pelo CronJob:
+	// os dois montam /backups e precisam apontar para o mesmo PVC.
+	for _, f := range []string{"cronjob.yaml", "deployment.yaml"} {
+		raw, err := os.ReadFile(filepath.Join(dir, f))
+		require.NoError(t, err)
+		s := string(raw)
+		assert.Contains(t, s, "claimName: "+aiMemoryBackupPVC, f)
+		assert.NotContains(t, s, "claimName: "+aiMemoryFrozenPVC+"\n", f)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "cronjob.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "tail -n +8", "7 tars locais: P2 (7->2) foi vetado")
 }

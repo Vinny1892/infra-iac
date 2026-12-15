@@ -1,4 +1,6 @@
-# Gera o tar diario no PVC ai-memory-backups e mantem os 7 mais recentes.
+# Gera o tar diario no PVC ai-memory-backups-16mi e mantem os 7 mais recentes.
+# Quem escreve o tar e o servidor (Deployment), que monta o mesmo PVC em
+# /backups; este pod dispara o backup e rotaciona os arquivos.
 #
 # O envio para fora do cluster NAO e feito aqui: os RecurringJobs do Longhorn
 # (ai-memory-trim 04:20, ai-memory-backup 04:30, em
@@ -79,4 +81,4 @@ spec:
                 claimName: ai-memory-data
             - name: backups
               persistentVolumeClaim:
-                claimName: ai-memory-backups
+                claimName: ai-memory-backups-16mi

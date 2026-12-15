@@ -1,6 +1,6 @@
 # Backup diario do ai-memory sem chave propria (parecer t_785ee072, pergunta 3).
 #
-# O CronJob ai-memory-backup grava um tar por dia no PVC ai-memory-backups as
+# O CronJob ai-memory-backup grava um tar por dia no PVC ai-memory-backups-16mi as
 # 04:00 UTC. Estes jobs levam esse volume para o BackupTarget (OCI): o trim
 # devolve os blocos dos tars ja apagados (sem ele, lixo entra no backup) e o
 # backup sobe so o delta, mantendo 3 backups remotos.
