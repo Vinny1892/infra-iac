@@ -62,7 +62,7 @@ make test     # Run molecule tests
 
 ```
 infra-iac/
-├── root.hcl                    # Global Terragrunt config (S3 backend defaults)
+├── root.hcl                    # Global Terragrunt config (backend `oci` nativo: bucket `lab-tfstate`, lock nativo)
 ├── atoms/                      # Single-purpose Terraform modules
 │   ├── aws/
 │   │   ├── network/vpc/
@@ -108,7 +108,7 @@ infra-iac/
 
 ### Terragrunt Configuration Hierarchy
 
-- `root.hcl` — S3 backend defaults (bucket, DynamoDB lock table, encryption)
+- `root.hcl` — backend `oci` nativo (bucket `lab-tfstate`, lock nativo, auth por `OCI_TERRAFORM_AUTH`)
 - `_region.hcl` — Per-region provider generation (AWS us-east-1). Sets region + provider config via inheritance
 - `_provider.hcl` — Per-cloud provider generation (GCP, OCI)
 - `terragrunt.hcl` — Single file per unit containing `include`, `dependency`, `inputs`, and `generate "main"` with all Terraform code inline
@@ -140,13 +140,14 @@ Managed via Terragrunt `dependency` blocks (automatic ordering with `run-all`):
 
 ### Terraform Backend
 
-All state stored in S3 with DynamoDB locking (configured in `root.hcl`):
-- Bucket: `infra-terraform-state-seila` (primary)
-- Lock table: `infra-terraform-lock-table`
-- Region: `us-east-1`
-- AWS Profile: `personal`
-- State keys auto-generated from directory path (`path_relative_to_include()`)
-- Some units override the key to preserve legacy state paths
+Todo o state (OCI, AWS, GCP) fica no OCI Object Storage, com backend `oci` nativo (`root.hcl`):
+- Bucket `lab-tfstate` (`us-ashburn-1`, versioning). Bucket e policies ficam na unit `identity/object-storage`, que só o dono aplica.
+- Lock nativo `<key>.lock` (If-None-Match), sem tabela. Lock ocupado → `-lock-timeout` ou `Error acquiring the state lock`. `force-unlock` só depois de diagnóstico e com motivo registrado, nunca em script.
+- Auth: `get_env("OCI_TERRAFORM_AUTH","APIKey")`. No mercurio é `InstancePrincipal`, sem chave; o dono usa `APIKey`.
+- Namespace via `scripts/oci-objectstorage-namespace.sh` (ou `OCI_OBJECTSTORAGE_NAMESPACE`), nunca no git.
+- State keys geradas pelo caminho do diretório (`path_relative_to_include()`), iguais às do S3. Algumas units sobrescrevem a key para manter paths legados.
+- O Leo não tem `OBJECT_VERSION_DELETE`.
+- Nota histórica: até 14/12/2026 o state ficava no S3 `infra-terraform-state-seila` + DynamoDB `infra-terraform-lock-table`, congelados como rollback até o card D. O rollback está em `oci/README.md`, seção "State do Terraform".
 
 ### Special Cases
 
@@ -332,7 +333,7 @@ O script `deploy.sh`:
 7. Verifica o cluster
 
 O script lida automaticamente com:
-- State locks presos (force-unlock antes de apply/destroy)
+- Lock de state ocupado: apply/destroy dos helms com `-lock-timeout=2m`; se persistir, falha. Sem force-unlock automático
 - Helm releases em estado pendente (limpa secrets pendentes)
 
 O script `pre-destroy.sh` é chamado automaticamente pelo `destroy` e limpa:
@@ -557,7 +558,7 @@ Confirmado em produção: o `hostPort` **preserva o IP de origem** do atacante (
 
 2. **SSH falha intermitente no `fetch_kubeconfig`** — VM ainda inicializando, SSH recusava conexão. Fix: loop de retry com `ConnectTimeout=10` e até 20 tentativas com sleep de 15s.
 
-3. **State locks presos no DynamoDB** — Runs anteriores falhavam e deixavam locks. Fix: `cleanup_helms_state()` tenta `terragrunt plan`, captura o lock ID via grep, e faz `force-unlock` antes de prosseguir.
+3. **State locks presos (histórico, era DynamoDB)** — Runs anteriores falhavam e deixavam locks, e o `cleanup_helms_state()` fazia `force-unlock` automático. Com o backend `oci` isso foi removido: apply/destroy dos helms usam `-lock-timeout=2m` e falham se o lock persistir. Lock preso = diagnóstico manual, com motivo registrado.
 
 4. **Helm releases em estado `pending-install`/`pending-upgrade`** — Helm falhou no meio e deixou secrets pendentes que bloqueiam re-runs. Fix: `cleanup_helms_state()` lista secrets com `owner=helm` e status != `deployed` em todos os namespaces relevantes e deleta.
 
@@ -579,7 +580,7 @@ Confirmado em produção: o `hostPort` **preserva o IP de origem** do atacante (
 
 13. **Plugin `Compute Instance Run Command` inexistente** — `configure_regulus_host` esperava o plugin ficar `RUNNING`, mas a API responde `400 Plugin ... not present for instance`. O erro era engolido por `2>/dev/null || true` e o laço exibia "status indisponivel" por 60 tentativas. Fix: configurar o host por SSH (o Terraform já injeta `ssh_authorized_keys`), eliminando a dependência do agente.
 
-14. **`Backend configuration changed` em qualquer unit** — o `.terragrunt-cache` guarda a config de backend de quando foi gerado; quando a cópia local envelhece em relação ao repositório, o Terraform recusa `apply`/`destroy`/`plan` e o `-auto-approve` não tem como responder. Bateu em `vcn`, `compute/vm` e `helms` no mesmo dia. Na `helms` o `|| true` engoliu a falha e o destroy dos releases não aconteceu, deixando o state apontando para um cluster destruído. Fix: função `tg_init` (`terragrunt init -reconfigure`) chamada antes de cada `apply`/`destroy`/`plan`. O state real vive no S3, então reconfigurar o backend local é inofensivo.
+14. **`Backend configuration changed` em qualquer unit** — o `.terragrunt-cache` guarda a config de backend de quando foi gerado; quando a cópia local envelhece em relação ao repositório, o Terraform recusa `apply`/`destroy`/`plan` e o `-auto-approve` não tem como responder. Bateu em `vcn`, `compute/vm` e `helms` no mesmo dia. Na `helms` o `|| true` engoliu a falha e o destroy dos releases não aconteceu, deixando o state apontando para um cluster destruído. Fix: função `tg_init` (`terragrunt init -reconfigure`) chamada antes de cada `apply`/`destroy`/`plan`. O state real vive no bucket `lab-tfstate`, então reconfigurar o backend local é inofensivo. Armadilha: a TF 1.14 não decodifica o `.terraform/terraform.tfstate` gravado pela 1.9.2/s3 (`assume_role_duration_seconds`), então sempre rode `init -reconfigure` primeiro.
 
 15. **`k3s-uninstall.sh` travando o destroy para sempre** — o uninstall roda `umount -f` nos mounts CSI do Longhorn; se o `longhorn-manager` já morreu, o `umount` entra em estado `D` (sono ininterrompível, imune a SIGKILL) e o comando **nunca retorna** — o `|| echo` do script jamais dispara. Observado: 28 minutos parado a um passo de destruir a VM. Fix: `timeout 300` no `ssh`. O uninstall é best-effort de qualquer forma — quem remove o cluster de fato é o destroy da instância logo abaixo.
 
@@ -658,4 +659,4 @@ O ArgoCD é **self-managed** via App of Apps (`selfHeal: true`, `ServerSideApply
 
 ### Terraform Version
 
-Requires Terraform >= v1.9.2. Primary AWS provider: `~> 5.0`. OCI provider: `~> 6.0`.
+Requires Terraform >= v1.14.9 (o backend `oci` exige >= 1.12). Primary AWS provider: `~> 5.0`. OCI provider: `~> 6.0`.
