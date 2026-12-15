@@ -113,6 +113,15 @@ for script in "$DEPLOY" "$GET_KUBECONFIG"; do
   fi
 done
 
+# Mesmo motivo para quem le o arquivo direto por SSH: `cat` como ubuntu de um
+# k3s.yaml 600 falha. Vale tambem para o apply do dono pelo Bastion, que nao
+# passa pelo get-kubeconfig.sh.
+OWNER_APPLY="$ROOT/scripts/oci-owner-apply.sh"
+if grep -n -E '"[^"]*\bcat /etc/rancher/k3s/k3s\.yaml' "$DEPLOY" "$GET_KUBECONFIG" "$OWNER_APPLY" \
+    | grep -v 'sudo cat /etc/rancher/k3s/k3s\.yaml'; then
+  fail "leitura remota do kubeconfig sem sudo (kubeconfig e 600)"
+fi
+
 grep -q 'systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer' "$MERCURIO" || \
   fail "mercurio nao religa atualizacoes automaticas"
 # shellcheck disable=SC2016 # o $unit e literal do script verificado
