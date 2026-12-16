@@ -60,14 +60,16 @@ spec:
               value: memory.vinny.dev.br,ai-memory.ai-memory.svc,localhost,127.0.0.1
             - name: AI_MEMORY_ENABLE_WEB
               value: "true"
+            # Primario Gemini (decisao do Vinicius 16/12/2026: liberar cota do
+            # ChatGPT/Codex para os agentes). openai-oauth vira fallback.
             - name: AI_MEMORY_LLM_PROVIDER
-              value: openai-oauth
+              value: gemini
             - name: AI_MEMORY_LLM_MODEL
-              value: gpt-5.6-sol
+              value: gemini-3.5-flash
             # Sem isto o fim de sessao so grava o resumo por regra (notes);
             # com isto a LLM consolida a sessao em concepts/, decisions/ e
             # gotchas/. Opt-in upstream (default false). Custo: uma chamada
-            # LLM por sessao encerrada, na cota da assinatura OpenAI (OAuth).
+            # LLM por sessao encerrada, no Gemini (API paga do projeto Google; OpenAI so em falha).
             - name: AI_MEMORY_AUTH__TOKEN_PEPPER
               valueFrom:
                 secretKeyRef:

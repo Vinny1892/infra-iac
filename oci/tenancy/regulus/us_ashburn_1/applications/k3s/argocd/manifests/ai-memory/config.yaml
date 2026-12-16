@@ -80,9 +80,10 @@ data:
     new_projects_restricted = true
     # token_pepper vem de AI_MEMORY_AUTH__TOKEN_PEPPER (1Password), nunca do git.
 
-    # Primario: openai-oauth (AI_MEMORY_LLM_PROVIDER no Deployment). Quando ele
-    # falha de forma transitoria (429 de cota, 5xx), tenta o Gemini.
+    # Primario: gemini (AI_MEMORY_LLM_PROVIDER no Deployment, chave em
+    # GEMINI_API_KEY). Quando ele falha de forma transitoria (429, 5xx), tenta
+    # o openai-oauth (assinatura ChatGPT). Invertido em 16/12/2026 a pedido do
+    # Vinicius para poupar a cota do ChatGPT.
     [[llm_fallbacks]]
-    provider = "gemini"
-    model = "gemini-3.5-flash"
-    api_key_env = "GEMINI_API_KEY"
+    provider = "openai-oauth"
+    model = "gpt-5.6-sol"
