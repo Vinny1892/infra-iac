@@ -86,6 +86,25 @@ load_deploy() {
 ) || exit 1
 
 # --- 5. Gates contra fixtures -------------------------------------------------
+# O teste direto de cada gate nao prova que o runner realmente os chama.
+# Registra a orquestracao para que a remocao de qualquer gate obrigatorio seja
+# observavel (e exercitada por mutacao no fim deste arquivo). Vem antes da
+# matriz de fixtures para que a remocao morra aqui, com o motivo proprio, e a
+# neutralizacao (`|| true`, que ainda chama o gate) morra na matriz.
+(
+  load_deploy
+  calls="$tmp/gate-calls"; : > "$calls"
+  gate_window() { echo window >> "$calls"; }
+  gate_nodes() { echo nodes >> "$calls"; }
+  gate_longhorn() { echo longhorn >> "$calls"; }
+  gate_argocd() { echo argocd >> "$calls"; }
+  gate_alerts() { echo alerts >> "$calls"; }
+  run_upgrade_gates pre >/dev/null || fail "runner recusou gates verdes"
+  expected=$'window\nnodes\nlonghorn\nargocd\nalerts'
+  [ "$(cat "$calls")" = "$expected" ] || fail "runner nao chamou todos os gates obrigatorios: $(tr '\n' ' ' < "$calls")"
+  exit 0
+) || exit 1
+
 fx="$tmp/fx"; mkdir -p "$fx"
 node_json() { # $1=regulus Ready, $2=danebola Ready, $3=danebola unschedulable
   cat <<EOF
@@ -164,23 +183,6 @@ echo '[{"labels":{"alertname":"KubeNodeNotReady","severity":"critical"},"status"
   APPS=apps-bad; expect bad run_upgrade_gates post; APPS=apps-ok
   ALERTS=alerts-crit; expect bad run_upgrade_gates post; ALERTS=alerts-ok
   expect ok run_upgrade_gates post
-  exit 0
-) || exit 1
-
-# O teste direto de cada gate acima nao prova que o runner realmente os chama.
-# Registra a orquestracao para que a remocao de qualquer gate obrigatorio seja
-# observavel (e exercitada por mutacao no fim deste arquivo).
-(
-  load_deploy
-  calls="$tmp/gate-calls"; : > "$calls"
-  gate_window() { echo window >> "$calls"; }
-  gate_nodes() { echo nodes >> "$calls"; }
-  gate_longhorn() { echo longhorn >> "$calls"; }
-  gate_argocd() { echo argocd >> "$calls"; }
-  gate_alerts() { echo alerts >> "$calls"; }
-  run_upgrade_gates pre >/dev/null || fail "runner recusou gates verdes"
-  expected=$'window\nnodes\nlonghorn\nargocd\nalerts'
-  [ "$(cat "$calls")" = "$expected" ] || fail "runner nao chamou todos os gates obrigatorios: $(tr '\n' ' ' < "$calls")"
   exit 0
 ) || exit 1
 
