@@ -173,6 +173,37 @@ vmalert:
         cpu: 200m
         memory: 256Mi
 
+# O chart 0.100.0 desligou por default os dashboards kube-prometheus e o
+# sync-job apaga os ConfigMaps no upgrade. Religamos so os de Linux que tem
+# dado neste cluster e ja estavam no Grafana; Windows, AIX, Darwin, Prometheus
+# server e multicluster nunca tiveram dado aqui e ficam de fora.
+defaultDashboards:
+  dashboards:
+    apiserver:
+      enabled: true
+    k8s-resources-cluster:
+      enabled: true
+    k8s-resources-namespace:
+      enabled: true
+    k8s-resources-node:
+      enabled: true
+    k8s-resources-nodes-overview:
+      enabled: true
+    k8s-resources-pod:
+      enabled: true
+    k8s-resources-workload:
+      enabled: true
+    k8s-resources-workloads-namespace:
+      enabled: true
+    node-cluster-rsrc-use:
+      enabled: true
+    node-rsrc-use:
+      enabled: true
+    nodes:
+      enabled: true
+    persistentvolumesusage:
+      enabled: true
+
 defaultRules:
   rules:
     # Substituidos pelas regras proprias de manifests/monitoring/, que tem
@@ -239,6 +270,9 @@ vmagent:
 kubelet:
   vmScrapes:
     resources:
+      # O chart 0.97.0 passou o default para false. Explicito para manter o
+      # scrape de /metrics/resource (pod_* e node_*) no upgrade para 0.100.x.
+      enabled: true
       spec:
         metricRelabelConfigs:
           # Esta lista substitui a configuracao comum do chart neste scrape;
