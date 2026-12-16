@@ -82,9 +82,11 @@ spec:
                 - ALL
       containers:
         - name: cowrie
-          # Pinado por digest: a tag 3.0.13 é a corrente, mas honeypot é um
-          # processo que fala com atacante — a imagem não pode mudar sozinha.
-          image: cowrie/cowrie:3.0.13@sha256:42e01e0e5fe705a0a63dacc0f1992b2d230740ac149af7675f48197abf740d44
+          # Pinado por digest: honeypot é um processo que fala com atacante —
+          # a imagem não pode mudar sozinha. 3.1.12 (t_52e6f121) mantém o
+          # contrato da 3.0.x: user 999, WorkingDir /cowrie/cowrie-git, mesmo
+          # Cmd e mesmos paths de etc/ e var/ (conferido na config da imagem).
+          image: cowrie/cowrie:3.1.12@sha256:c1eb55a0c1786fb7e29dad77b51974c50ddc8363c6fbcc876cdcfbd79bedf284
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
