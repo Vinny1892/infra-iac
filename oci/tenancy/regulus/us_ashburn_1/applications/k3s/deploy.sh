@@ -1631,6 +1631,16 @@ case "$MODE" in
     prepare_ssh_key
     destroy
     ;;
+  upgrade-k3s)
+    preflight_check
+    prepare_ssh_key
+    upgrade_k3s_node "$K3S_NODE" upgrade
+    ;;
+  rollback-k3s)
+    preflight_check
+    prepare_ssh_key
+    upgrade_k3s_node "$K3S_NODE" rollback "$RESTORE_DATASTORE_DIR"
+    ;;
   *)
     usage
     exit 1
