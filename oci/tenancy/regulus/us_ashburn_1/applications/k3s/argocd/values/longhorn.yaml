@@ -58,6 +58,14 @@ defaultSettings:
   # declara-los daria falsa sensacao de limite. Se precisar de mais folga no
   # v1, o caminho e rolling reboot aguardando 7/7 healthy entre os nodes.
   concurrentReplicaRebuildPerNodeLimit: 1
+  # Com a CPU saturada, o probe `longhorn version --client-only` do
+  # engine-image estourava o timeout default de 4s (12 restarts, t_25fdd028).
+  # Com 10s x 5 falhas sao 50s de tolerancia antes do restart, sem esconder
+  # um engine-image travado de vez. Mudar estes dois recria os pods do
+  # DaemonSet engine-image em rolling, um node por vez. O engine-image so
+  # entrega o binario e nao fica no caminho de I/O dos volumes.
+  engineImagePodLivenessProbeTimeout: 10
+  engineImagePodLivenessProbeFailureThreshold: 5
 
 preUpgradeChecker:
   jobEnabled: false

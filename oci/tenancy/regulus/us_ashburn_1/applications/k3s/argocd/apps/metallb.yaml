@@ -1,0 +1,59 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  # O nome tem de ser `metallb`, igual ao do release Helm do seed. O chart usa
+  # app.kubernetes.io/instance=<release> nos seletores dos workloads, e o
+  # seletor de DaemonSet/Deployment e imutavel.
+  name: metallb
+  namespace: argocd
+  annotations:
+    # Antes do metallb-config (-6), que precisa das CRDs e do webhook.
+    argocd.argoproj.io/sync-wave: "-7"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: oci-networking
+  sources:
+    - repoURL: https://metallb.github.io/metallb
+      chart: metallb
+      # Em par com helm_release.metallb do seed (organisms/oci/k3s/helms).
+      targetRevision: 0.16.1
+      helm:
+        releaseName: metallb
+        valueFiles:
+          - $values/oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/values/metallb.yaml
+    - repoURL: https://github.com/Vinny1892/infra-iac.git
+      targetRevision: master
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: metallb-system
+  # O controller do MetalLB gera o proprio certificado do webhook e injeta o
+  # caBundle no ValidatingWebhookConfiguration e na conversao das CRDs. O
+  # chart nao declara esses campos. Sem isto o app fica OutOfSync para sempre
+  # e o selfHeal brigaria com o cert-rotation do controller.
+  ignoreDifferences:
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+      name: metallb-webhook-configuration
+      jqPathExpressions:
+        - .webhooks[]?.clientConfig.caBundle
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+      jsonPointers:
+        - /spec/conversion/webhook/clientConfig/caBundle
+    # O chart traz o Secret vazio; quem preenche o par de chaves e o controller.
+    - group: ""
+      kind: Secret
+      name: metallb-webhook-cert
+      jsonPointers:
+        - /data
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      # CreateNamespace fica de fora: o namespace pertence ao seed
+      # (helm_release.metallb, create_namespace).
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true

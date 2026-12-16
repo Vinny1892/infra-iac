@@ -29,6 +29,8 @@ resource "helm_release" "metallb" {
             effect   = "NoSchedule"
           }
         ]
+        # Em par com argocd/values/metallb.yaml (Application metallb), que
+        # assume o chart depois do bootstrap; TestMetalLBSeedAndArgoInPair.
         # Default do chart: timeout 1 s, 3 falhas a cada 10 s. Em 15/12/2026 um
         # rebuild do Longhorn saturou a unica OCPU da danebola (PSI cpu ~0,9) e o
         # /healthz local nao respondia em 1 s: o kubelet reiniciava um speaker
