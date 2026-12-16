@@ -44,24 +44,26 @@ defaultSettings:
   storageReservedPercentageForDefaultDisk: 10
   storageMinimalAvailablePercentage: 10
   storageOverProvisioningPercentage: 120
-  # A danebola tem 1 OCPU. No rolling reboot de 15/12/2026 (t_d6eeede1), o
-  # rebuild simultaneo de varias replicas levou o no a PSI cpu > 90%, load
-  # 20-37 e steal ~20%. O rebuild do vlsingle falhou 10x, e junto cairam o
-  # speaker do MetalLB, o engine-image, o csi-plugin e a readiness do manager.
-  # Com 1 rebuild por no a fila anda em serie: demora mais, mas cada rebuild
-  # termina, em vez de todos competirem pela CPU e falharem.
-  # Setting `concurrent-replica-rebuild-per-node-limit`, default 5.
-  concurrentReplicaRebuildPerNodeLimit: 1
-  # `rebuild-concurrent-sync-limit` ja e 1 (o default). O limite de banda
-  # (`replica-rebuilding-bandwidth-limit`) so vale para o data engine v2, e
-  # aqui tudo e v1, entao nao ha limite de banda a declarar.
+  # Um rebuild de replica por node (default do chart: 5). t_3133410d.
+  # Em 15/12/2026 o rebuild do vlsingle (~3 GB) saturou a unica OCPU da
+  # danebola (load 20-37, PSI cpu ~0,9, iowait ~0, tx 8-16 MB/s): o keepalive
+  # gRPC do instance-manager estourava, a replica era descartada e o rebuild
+  # recomecava do zero (10 vezes). Varios rebuilds simultaneos no mesmo node
+  # so pioram isso. Setting dinamico: o manager aplica sem reiniciar
+  # instance-manager nem detach.
   #
+  # NAO existe limite de banda de rebuild para o data engine v1, que e o de
+  # todos os volumes daqui. replicaRebuildingBandwidthLimit (global) e
+  # spec.replicaRebuildingBandwidthLimit (por volume) so valem para v2 (SPDK);
+  # declara-los daria falsa sensacao de limite. Se precisar de mais folga no
+  # v1, o caminho e rolling reboot aguardando 7/7 healthy entre os nodes.
+  concurrentReplicaRebuildPerNodeLimit: 1
   # Com a CPU saturada, o probe `longhorn version --client-only` do
-  # engine-image estourava o timeout default de 4s (12 restarts). Com 10s x 5
-  # falhas sao 50s de tolerancia antes do restart, sem esconder um
-  # engine-image travado de vez. Mudar estes dois recria os pods do DaemonSet
-  # engine-image em rolling, um no por vez. O engine-image so entrega o
-  # binario e nao fica no caminho de I/O dos volumes.
+  # engine-image estourava o timeout default de 4s (12 restarts, t_25fdd028).
+  # Com 10s x 5 falhas sao 50s de tolerancia antes do restart, sem esconder
+  # um engine-image travado de vez. Mudar estes dois recria os pods do
+  # DaemonSet engine-image em rolling, um node por vez. O engine-image so
+  # entrega o binario e nao fica no caminho de I/O dos volumes.
   engineImagePodLivenessProbeTimeout: 10
   engineImagePodLivenessProbeFailureThreshold: 5
 

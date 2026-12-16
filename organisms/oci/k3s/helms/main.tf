@@ -21,8 +21,6 @@ resource "helm_release" "metallb" {
       frrk8s = {
         enabled = false
       }
-      # Em par com argocd/values/metallb.yaml (Application metallb), que
-      # assume o chart depois do bootstrap. O motivo dos probes esta la.
       speaker = {
         tolerations = [
           {
@@ -31,13 +29,24 @@ resource "helm_release" "metallb" {
             effect   = "NoSchedule"
           }
         ]
+        # Em par com argocd/values/metallb.yaml (Application metallb), que
+        # assume o chart depois do bootstrap; TestMetalLBSeedAndArgoInPair.
+        # Default do chart: timeout 1 s, 3 falhas a cada 10 s. Em 15/12/2026 um
+        # rebuild do Longhorn saturou a unica OCPU da danebola (PSI cpu ~0,9) e o
+        # /healthz local nao respondia em 1 s: o kubelet reiniciava um speaker
+        # que estava funcionando. 5 s / 6 falhas tolera ~1 min de CPU saturada
+        # e ainda reinicia um speaker travado de verdade. t_3133410d.
         livenessProbe = {
+          enabled          = true
           timeoutSeconds   = 5
-          failureThreshold = 5
+          periodSeconds    = 10
+          failureThreshold = 6
         }
         readinessProbe = {
+          enabled          = true
           timeoutSeconds   = 5
-          failureThreshold = 5
+          periodSeconds    = 10
+          failureThreshold = 6
         }
       }
     })
@@ -211,6 +220,9 @@ resource "helm_release" "longhorn" {
         # do primeiro sync e a diferenca aparece como valor que "voltou sozinho"
         # apos um apply bem-sucedido.
         defaultReplicaCount = 2
+        # Um rebuild por node, em par com argocd/values/longhorn.yaml (motivo
+        # la). Varios rebuilds simultaneos esgotam a OCPU da danebola.
+        concurrentReplicaRebuildPerNodeLimit = 1
         # Sem esta flag o job longhorn-uninstall se recusa a concluir e o
         # `terragrunt destroy` falha com BackoffLimitExceeded, deixando o
         # longhorn e o cert-manager (preso por depends_on) orfaos no state.

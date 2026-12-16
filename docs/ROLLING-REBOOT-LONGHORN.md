@@ -11,13 +11,13 @@ na CPU desse node. No rolling reboot de 15/12/2026 (t_9ae29620, t_d6eeede1):
 - na mesma janela caíram por probe curto o speaker do MetalLB (18 restarts), o
   engine-image (12), o csi-plugin (21) e a readiness do longhorn-manager.
 
-## O que já está no git (t_25fdd028)
+## O que já está no git (t_3133410d, t_25fdd028)
 
 | Onde | O quê |
 |---|---|
-| `argocd/values/longhorn.yaml` | `concurrentReplicaRebuildPerNodeLimit: 1` (era 5): os rebuilds rodam em série por node |
+| `argocd/values/longhorn.yaml` + seed | `concurrentReplicaRebuildPerNodeLimit: 1` (era 5): os rebuilds rodam em série por node |
 | `argocd/values/longhorn.yaml` | `engineImagePodLivenessProbeTimeout: 10` e `...FailureThreshold: 5` (eram 4s x 3) |
-| `argocd/values/metallb.yaml` + `apps/metallb.yaml` | speaker com liveness/readiness `timeoutSeconds: 5`, `failureThreshold: 5` (era 1s x 3) |
+| `argocd/values/metallb.yaml` + `apps/metallb.yaml` + seed | speaker com liveness/readiness `timeoutSeconds: 5`, `failureThreshold: 6` (era 1s x 3). Antes da Application `metallb` isso só existia no seed e não chegava ao cluster sem apply manual |
 
 Ficam de fora:
 
