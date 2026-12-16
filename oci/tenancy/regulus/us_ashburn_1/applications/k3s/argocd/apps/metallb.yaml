@@ -17,7 +17,7 @@ spec:
     - repoURL: https://metallb.github.io/metallb
       chart: metallb
       # Em par com helm_release.metallb do seed (organisms/oci/k3s/helms).
-      targetRevision: 0.16.1
+      targetRevision: 0.16.2
       helm:
         releaseName: metallb
         valueFiles:
