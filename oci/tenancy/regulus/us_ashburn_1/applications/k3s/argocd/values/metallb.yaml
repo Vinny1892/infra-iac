@@ -1,0 +1,30 @@
+# Values do chart do MetalLB, aplicados pela Application `metallb`.
+#
+# O seed Terraform (organisms/oci/k3s/helms/main.tf, helm_release.metallb)
+# instala o mesmo chart, na mesma versao e com os mesmos values: e ele que
+# cria o namespace e garante o MetalLB antes de o ArgoCD existir. Depois disso
+# o ArgoCD assume (selfHeal). Mude os dois juntos; o teste
+# TestMetalLBSeedAndArgoInPair confere o par.
+
+# O cluster usa somente L2Advertisement. O backend FRR-K8s e necessario
+# apenas para BGP/BFD e, habilitado por padrao no chart 0.16.1, mantinha um
+# DaemonSet extra em cada node sem qualquer peer configurado.
+frrk8s:
+  enabled: false
+
+speaker:
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  # Default do chart: timeout 1s x 3 falhas. Na danebola (1 OCPU), durante o
+  # rebuild do Longhorn depois do rolling reboot de 15/12/2026, o /healthz
+  # nao respondia em 1s e o speaker reiniciou 18 vezes (t_d6eeede1). Com 5s x
+  # 5 falhas (periodo de 10s), o pod aguenta ~50s de CPU saturada antes de ser
+  # morto.
+  livenessProbe:
+    timeoutSeconds: 5
+    failureThreshold: 5
+  readinessProbe:
+    timeoutSeconds: 5
+    failureThreshold: 5

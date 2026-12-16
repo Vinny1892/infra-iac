@@ -65,7 +65,7 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 		"oci-cnpg":             {namespaces: []string{"cnpg-system"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/MutatingWebhookConfiguration", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-external-secrets": {namespaces: []string{"external-secrets"}, clusterKinds: []string{"admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "external-secrets.io/ClusterSecretStore", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-minecraft":        {namespaces: []string{"longhorn-system", "minecraft"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
-		"oci-networking":       {namespaces: []string{"external-dns", "metallb-system", "traefik"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "networking.k8s.io/IngressClass", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
+		"oci-networking":       {namespaces: []string{"external-dns", "metallb-system", "traefik"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "networking.k8s.io/IngressClass", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-observability":    {namespaces: []string{"kube-system", "monitoring"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-storage":          {namespaces: []string{"longhorn-system"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding", "scheduling.k8s.io/PriorityClass", "storage.k8s.io/StorageClass"}},
 		"oci-honeypot":         {namespaces: []string{"honeypot"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
@@ -192,8 +192,8 @@ func loadOCIArgoManifests(t *testing.T) (map[string]argoManifest, []argoManifest
 			t.Fatal(err)
 		}
 	}
-	if len(applications) != 22 {
-		t.Fatalf("expected 22 OCI Applications, got %d", len(applications))
+	if len(applications) != 23 {
+		t.Fatalf("expected 23 OCI Applications, got %d", len(applications))
 	}
 	return projects, applications
 }

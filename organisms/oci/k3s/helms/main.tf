@@ -21,6 +21,8 @@ resource "helm_release" "metallb" {
       frrk8s = {
         enabled = false
       }
+      # Em par com argocd/values/metallb.yaml (Application metallb), que
+      # assume o chart depois do bootstrap. O motivo dos probes esta la.
       speaker = {
         tolerations = [
           {
@@ -29,6 +31,14 @@ resource "helm_release" "metallb" {
             effect   = "NoSchedule"
           }
         ]
+        livenessProbe = {
+          timeoutSeconds   = 5
+          failureThreshold = 5
+        }
+        readinessProbe = {
+          timeoutSeconds   = 5
+          failureThreshold = 5
+        }
       }
     })
   ]
