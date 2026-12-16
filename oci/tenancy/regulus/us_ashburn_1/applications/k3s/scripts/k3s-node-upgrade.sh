@@ -193,10 +193,15 @@ cmd_install() {
   # Binario atual guardado como k3s-<versao>: e o caminho de volta mais curto.
   [ -e "$BIN-$cur" ] || cp -p "$BIN" "$BIN-$cur"
 
-  local installer newbin
+  local installer newbin cleanup_cmd
   installer=$(mktemp "${TMPDIR:-/tmp}/k3s-install.XXXXXX")
   newbin="$BIN.new.$$"
-  trap 'rm -f "$installer" "$newbin"' EXIT
+  # O trap EXIT roda depois de cmd_install retornar, quando os locais ja sairam
+  # de escopo (sob `set -u` isso dava "installer: unbound variable" e rc=1 apos
+  # o INSTALLED). Os caminhos entram no trap ja expandidos e escapados.
+  printf -v cleanup_cmd 'rm -f -- %q %q' "$installer" "$newbin"
+  # shellcheck disable=SC2064 # expandir agora e o objetivo
+  trap "$cleanup_cmd" EXIT
   curl -fsSL "$UPG_INSTALL_URL" -o "$installer"
   printf '%s  %s\n' "$UPG_INSTALL_SHA256" "$installer" | sha256sum -c -
 

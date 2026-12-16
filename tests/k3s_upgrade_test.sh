@@ -402,6 +402,50 @@ node_lib() { # node_lib <role> -> carrega o script do node com stubs
   exit 0
 ) || exit 1
 
+# Install nao idempotente, executado como no node: processo proprio com o
+# `set -euo pipefail` do script e o trap EXIT disparando depois que cmd_install
+# retorna. So curl/uname/systemctl sao stubs no PATH (sem rede, sem systemd).
+install_tmp="$tmp/install-path"; mkdir -p "$install_tmp/stubs" "$install_tmp/run"
+printf '#!/bin/sh\nexit 0\n' > "$install_tmp/installer.fixture"
+printf '#!/bin/sh\necho "k3s version %s (def)"\n' "$ver" > "$install_tmp/k3s.fixture"
+printf '#!/bin/sh\necho aarch64\n' > "$install_tmp/stubs/uname"
+printf '#!/bin/sh\nexit 0\n' > "$install_tmp/stubs/systemctl"
+# curl -fsSL <url> -o <dest>
+printf '#!/bin/sh\ncase "$2" in fixture://installer) cp "%s" "$4" ;; *) cp "%s" "$4" ;; esac\n' \
+  "$install_tmp/installer.fixture" "$install_tmp/k3s.fixture" > "$install_tmp/stubs/curl"
+chmod +x "$install_tmp"/*.fixture "$install_tmp"/stubs/*
+install_sha=$(sha256sum "$install_tmp/installer.fixture" | awk '{print $1}')
+binary_sha=$(sha256sum "$install_tmp/k3s.fixture" | awk '{print $1}')
+run_node_install() { # run_node_install <binary-sha-pin>; saida em $install_tmp/out
+  printf '#!/bin/sh\necho "k3s version %s (abc)"\n' "$prev" > "$root/bin/k3s"; chmod +x "$root/bin/k3s"
+  rm -f "$root/bin/k3s-$prev"
+  env PATH="$install_tmp/stubs:$PATH" TMPDIR="$install_tmp/run" \
+    UPG_ROLE=server UPG_BIN="$root/bin/k3s" UPG_UNIT_DIR="$root/units" UPG_DATA_DIR="$root/data" \
+    UPG_VERSION="$ver" UPG_INSTALL_URL=fixture://installer \
+    UPG_INSTALL_SHA256="$install_sha" UPG_BINARY_SHA256="$1" \
+    bash "$NODE" install > "$install_tmp/out" 2>&1
+}
+rc=0; run_node_install "$binary_sha" || rc=$?
+install_out=$(cat "$install_tmp/out")
+[ "$rc" = 0 ] || fail "install nao idempotente terminou rc=$rc: $install_out"
+grep -qxF "INSTALLED=$ver" "$install_tmp/out" || fail "install nao idempotente sem INSTALLED: $install_out"
+if grep -q 'unbound variable' "$install_tmp/out"; then fail "EXIT trap acessou local fora de escopo: $install_out"; fi
+[ -z "$(ls -A "$install_tmp/run")" ] || fail "install nao limpou o instalador temporario: $(ls "$install_tmp/run")"
+if compgen -G "$root/bin/k3s.new.*" >/dev/null; then fail "install deixou binario temporario"; fi
+[ "$(sha256sum "$root/bin/k3s" | awk '{print $1}')" = "$binary_sha" ] || fail "install nao trocou o binario pelo pinado"
+[ -x "$root/bin/k3s-$prev" ] || fail "install nao guardou o binario anterior"
+
+# Falha no meio (sha do binario fora do pin): aborta antes de trocar o binario,
+# mas o trap ainda limpa instalador e download, sem unbound.
+rc=0; run_node_install "$(printf '0%.0s' {1..64})" || rc=$?
+fail_out=$(cat "$install_tmp/out")
+[ "$rc" != 0 ] || fail "install com binario fora do pin deu sucesso"
+if grep -q 'INSTALLED=' "$install_tmp/out"; then fail "install fora do pin anunciou INSTALLED"; fi
+if grep -q 'unbound variable' "$install_tmp/out"; then fail "EXIT trap da falha acessou local fora de escopo: $fail_out"; fi
+[ -z "$(ls -A "$install_tmp/run")" ] || fail "falha no install deixou o instalador temporario"
+if compgen -G "$root/bin/k3s.new.*" >/dev/null; then fail "falha no install deixou o binario baixado"; fi
+grep -q "k3s version $prev" "$root/bin/k3s" || fail "binario fora do pin substituiu o atual"
+
 # Mutacao rapida: cada copia remove exatamente uma protecao. A suite filha tem
 # de reprovar; se passar, os testes deixaram uma regressao de seguranca escapar.
 if [ "${K3S_TEST_MUTANT:-}" != 1 ]; then
