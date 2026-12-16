@@ -19,7 +19,10 @@ spec:
   sources:
     - repoURL: https://charts.longhorn.io
       chart: longhorn
-      targetRevision: 1.12.1
+      # Em par com helm_release.longhorn do seed (organisms/oci/k3s/helms/main.tf).
+      # Upgrade NAO reversivel por chart: o manager recusa downgrade. Ver
+      # values/longhorn.yaml (concurrentAutomaticEngineUpgradePerNodeLimit).
+      targetRevision: 1.12.2
       helm:
         valueFiles:
           - $values/oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/values/longhorn.yaml

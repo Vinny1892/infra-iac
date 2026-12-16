@@ -58,7 +58,21 @@ defaultSettings:
   # declara-los daria falsa sensacao de limite. Se precisar de mais folga no
   # v1, o caminho e rolling reboot aguardando 7/7 healthy entre os nodes.
   concurrentReplicaRebuildPerNodeLimit: 1
+  # Engine upgrade automatico, no maximo um engine por node por vez
+  # (t_409a79b7). Com o default 0, subir o chart deixa todo volume no engine
+  # antigo e o instance-manager antigo rodando ao lado do novo em cada node
+  # (requests de CPU dobrados na danebola, que tem 1 OCPU) ate alguem trocar
+  # volume por volume na mao. Com 1, o manager faz o live upgrade de um
+  # engine por node, sem rebuild de replica (os dados ficam no lugar), e o
+  # instance-manager antigo some quando o ultimo engine sai dele.
+  # NAO REVERSIVEL: depois do upgrade, o longhorn-manager recusa downgrade
+  # (checkLHUpgradePath). Rollback so por restore de backup.
+  concurrentAutomaticEngineUpgradePerNodeLimit: 1
 
+# O job de pre-upgrade e hook Helm; no ArgoCD vira PreSync e rodaria a cada
+# sync. A propria doc do chart manda desligar sob GitOps. O manager refaz a
+# checagem de caminho de versao ao subir (upgradeVersionCheck, default true)
+# e recusa downgrade e salto de minor: NAO desligue upgradeVersionCheck.
 preUpgradeChecker:
   jobEnabled: false
 
