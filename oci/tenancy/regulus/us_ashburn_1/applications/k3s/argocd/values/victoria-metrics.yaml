@@ -24,6 +24,20 @@ vmsingle:
   enabled: true
   spec:
     retentionPeriod: 14d
+    # Prefere a vm-regulus (2 vCPU). No rolling reboot de 15/12 o drain da
+    # regulus levou o vmsingle (e o engine Longhorn dele) para a danebola
+    # (1 vCPU), e ele ficou la: o scheduler nao rebalanceia. A danebola passou
+    # de 31% para 50% de CPU e disparou NodeSystemSaturation (t_b240e03e).
+    # Preferido, nao obrigatorio: sem a regulus o pod ainda sobe na danebola.
+    affinity:
+      nodeAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: In
+                  values: ["true"]
     resources:
       # 2 nodes e ~30 targets: a serie ativa cabe com folga em 256Mi.
       requests:
@@ -59,6 +73,17 @@ vlsingle:
     # Mesma janela do vmsingle: metrica e log da mesma hora contam a mesma
     # historia, e retencoes diferentes tornam a correlacao confusa.
     retentionPeriod: 14d
+    # Mesmo motivo do vmsingle: o engine Longhorn do PVC acompanha o pod, e a
+    # ingestao do vlagent nao deve pesar na danebola (1 vCPU). Preferido.
+    affinity:
+      nodeAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: In
+                  values: ["true"]
     resources:
       # Uso real observado: ~3m CPU / 88Mi. Rightsizing para o piloto do
       # Rakazo; limit 1Gi preservado como teto.
