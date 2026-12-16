@@ -172,7 +172,7 @@ resource "helm_release" "cert_manager" {
   name       = "cert-manager"
   repository = "https://charts.jetstack.io"
   chart      = "cert-manager"
-  version    = "v1.21.1"
+  version    = "v1.21.3"
   namespace  = "cert-manager"
   timeout    = 300
   wait       = false
