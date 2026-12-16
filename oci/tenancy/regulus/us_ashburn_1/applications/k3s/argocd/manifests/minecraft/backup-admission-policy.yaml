@@ -7,6 +7,14 @@
 # apaga snapshots que carregam essa marca. Snapshots de outros volumes, ou do
 # proprio Minecraft criados por outra via, ficam fora do alcance do token.
 #
+# Alem do nome e da label, o objeto tem de apontar para o volume Longhorn do
+# PVC minecraft/minecraft-data (M7-b, t_60a24f25): Snapshot por spec.volume e
+# Backup pela label backup-volume (o backup-controller do Longhorn resolve o
+# volume por ela) + spec.snapshotName com prefixo minecraft-. O nome do volume
+# nao fica hardcoded: vem do proprio PVC via paramRef (params.spec.volumeName),
+# entao recriar o PVC nao quebra o backup. Sem o PVC, a policy nega
+# (parameterNotFoundAction: Deny).
+#
 # O matchCondition limita a policy a requisicoes deste SA; controllers do
 # Longhorn e operadores nao sao afetados, entao failurePolicy Fail so bloqueia
 # o proprio Job se a expressao falhar.
@@ -16,6 +24,9 @@ metadata:
   name: minecraft-backup-longhorn-ownership
 spec:
   failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: PersistentVolumeClaim
   matchConstraints:
     namespaceSelector:
       matchLabels:
@@ -31,15 +42,36 @@ spec:
   variables:
     - name: target
       expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: labels
+      expression: "has(variables.target.metadata.labels) ? variables.target.metadata.labels : {}"
+    - name: volume
+      expression: "has(params.spec.volumeName) ? params.spec.volumeName : ''"
   validations:
     - expression: >-
-        has(variables.target.metadata.labels) &&
-        'app.kubernetes.io/managed-by' in variables.target.metadata.labels &&
-        variables.target.metadata.labels['app.kubernetes.io/managed-by'] == 'minecraft-backup' &&
+        'app.kubernetes.io/managed-by' in variables.labels &&
+        variables.labels['app.kubernetes.io/managed-by'] == 'minecraft-backup' &&
         variables.target.metadata.name.startsWith('minecraft-')
       message: >-
         minecraft-backup so cria e apaga Snapshot/Backup Longhorn com prefixo
         minecraft- e label app.kubernetes.io/managed-by=minecraft-backup
+    - expression: >-
+        request.resource.resource != 'snapshots' ||
+        (variables.volume != '' &&
+         has(variables.target.spec) && has(variables.target.spec.volume) &&
+         variables.target.spec.volume == variables.volume)
+      message: >-
+        minecraft-backup so cria e apaga Snapshot do volume Longhorn do PVC
+        minecraft/minecraft-data
+    - expression: >-
+        request.resource.resource != 'backups' || request.operation != 'CREATE' ||
+        (variables.volume != '' &&
+         'backup-volume' in variables.labels &&
+         variables.labels['backup-volume'] == variables.volume &&
+         has(variables.target.spec) && has(variables.target.spec.snapshotName) &&
+         variables.target.spec.snapshotName.startsWith('minecraft-'))
+      message: >-
+        minecraft-backup so cria Backup com label backup-volume do volume do PVC
+        minecraft/minecraft-data e spec.snapshotName com prefixo minecraft-
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -47,4 +79,8 @@ metadata:
   name: minecraft-backup-longhorn-ownership
 spec:
   policyName: minecraft-backup-longhorn-ownership
+  paramRef:
+    name: minecraft-data
+    namespace: minecraft
+    parameterNotFoundAction: Deny
   validationActions: ["Deny"]
