@@ -285,7 +285,47 @@ if cli rollback-k3s --node regulus --restore-datastore "$snap/../../server"; the
 bash "$DEPLOY" --help > "$tmp/help.out"
 grep -q 'upgrade-k3s --node' "$tmp/help.out" || fail "usage sem upgrade-k3s"
 
-# --- 8. Passo no node (k3s-node-upgrade.sh) ------------------------------------
+# --- 8. Dispatch E2E da CLI, sem rede -----------------------------------------
+# Executa o deploy.sh inteiro (parser + validacao + case final). A copia recebe
+# stubs imediatamente antes do dispatcher: assim nenhuma chamada real a op/SSH
+# acontece, mas a ausencia de um branch no case final continua observavel.
+dispatch_harness="$tmp/deploy-dispatch.sh"
+awk '
+  /^case "\$MODE" in$/ { cases++ }
+  cases == 2 && !injected {
+    print "preflight_check() { echo preflight_check >> \"$DISPATCH_LOG\"; }"
+    print "prepare_ssh_key() { echo prepare_ssh_key >> \"$DISPATCH_LOG\"; }"
+    print "upgrade_k3s_node() { printf \047upgrade_k3s_node <%s> <%s> <%s>\\n\047 \"${1-}\" \"${2-}\" \"${3-}\" >> \"$DISPATCH_LOG\"; }"
+    injected=1
+  }
+  { print }
+  END { if (!injected) exit 1 }
+' "$DEPLOY" > "$dispatch_harness" || fail "nao foi possivel montar harness de dispatch"
+chmod +x "$dispatch_harness"
+
+dispatch() {
+  : > "$tmp/dispatch.log"
+  DISPATCH_LOG="$tmp/dispatch.log" OP_SERVICE_ACCOUNT_TOKEN=test-only \
+    bash "$dispatch_harness" --use-mercurio-key "$@" > "$tmp/dispatch.out" 2>&1
+}
+expect_dispatch() {
+  local expected="$1"; shift
+  dispatch "$@" || { cat "$tmp/dispatch.out" >&2; fail "dispatch falhou: $*"; }
+  [ "$(cat "$tmp/dispatch.log")" = "$expected" ] || \
+    fail "dispatch errado para '$*': $(tr '\n' ' ' < "$tmp/dispatch.log")"
+}
+expected_upgrade_regulus=$'preflight_check\nprepare_ssh_key\nupgrade_k3s_node <regulus> <upgrade> <>'
+expected_upgrade_danebola=$'preflight_check\nprepare_ssh_key\nupgrade_k3s_node <danebola> <upgrade> <>'
+expected_rollback_danebola=$'preflight_check\nprepare_ssh_key\nupgrade_k3s_node <danebola> <rollback> <>'
+expected_restore=$'preflight_check\nprepare_ssh_key\nupgrade_k3s_node <regulus> <rollback> <'"$snap"'>'
+expect_dispatch "$expected_upgrade_regulus" upgrade-k3s --node regulus
+expect_dispatch "$expected_upgrade_danebola" upgrade-k3s --node danebola
+expect_dispatch "$expected_rollback_danebola" rollback-k3s --node danebola
+expect_dispatch "$expected_restore" rollback-k3s --node regulus --restore-datastore "$snap"
+if dispatch comando-invalido; then fail "dispatcher aceitou comando invalido"; fi
+[ ! -s "$tmp/dispatch.log" ] || fail "comando invalido executou funcoes: $(cat "$tmp/dispatch.log")"
+
+# --- 9. Passo no node (k3s-node-upgrade.sh) ------------------------------------
 root="$tmp/node"; mkdir -p "$root/units" "$root/data/server/db" "$root/bin"
 # formato real do instalador: um argumento por linha, entre aspas simples
 printf '%s\n' '[Service]' 'ExecStartPre=-/sbin/modprobe br_netfilter' 'ExecStart=/usr/local/bin/k3s \' '    server \' \
