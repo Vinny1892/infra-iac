@@ -36,10 +36,15 @@ grep -q 'sudo cat /var/lib/rancher/k3s/server/node-token.*|.*ssh' "$DEPLOY" || \
 grep -q 'mktemp.*k3s-token' "$DEPLOY" || fail "token remoto nao usa arquivo temporario"
 grep -q 'chmod 600.*token' "$DEPLOY" || fail "arquivo temporario do token nao e 0600"
 
+# A versao e os hashes vem do pin do deploy.sh; a consistencia entre os
+# scripts e coberta em detalhe por tests/k3s_upgrade_test.sh.
+k3s_ver=$(sed -n 's/^K3S_VERSION="\(.*\)"$/\1/p' "$DEPLOY")
+k3s_sha=$(sed -n 's/^K3S_INSTALL_SHA256="\(.*\)"$/\1/p' "$DEPLOY")
+[[ "$k3s_sha" =~ ^[0-9a-f]{64}$ ]] || fail "deploy.sh sem K3S_INSTALL_SHA256 valido"
 for script in "$DEPLOY" "$INSTALL"; do
-  grep -q 'raw.githubusercontent.com/k3s-io/k3s/v1.36.4+k3s1/install.sh' "$script" || \
+  grep -qF "raw.githubusercontent.com/k3s-io/k3s/$k3s_ver/install.sh" "$script" || \
     fail "$script nao fixa o instalador na versao do K3s"
-  grep -q '46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad' "$script" || \
+  grep -q "$k3s_sha" "$script" || \
     fail "$script nao fixa o sha256 do instalador"
   grep -q 'sha256sum -c' "$script" || fail "$script nao verifica o sha256"
 done
