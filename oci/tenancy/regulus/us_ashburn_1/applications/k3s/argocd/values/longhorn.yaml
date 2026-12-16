@@ -44,6 +44,20 @@ defaultSettings:
   storageReservedPercentageForDefaultDisk: 10
   storageMinimalAvailablePercentage: 10
   storageOverProvisioningPercentage: 120
+  # Um rebuild de replica por node (default do chart: 5). t_3133410d.
+  # Em 15/12/2026 o rebuild do vlsingle (~3 GB) saturou a unica OCPU da
+  # danebola (load 20-37, PSI cpu ~0,9, iowait ~0, tx 8-16 MB/s): o keepalive
+  # gRPC do instance-manager estourava, a replica era descartada e o rebuild
+  # recomecava do zero (10 vezes). Varios rebuilds simultaneos no mesmo node
+  # so pioram isso. Setting dinamico: o manager aplica sem reiniciar
+  # instance-manager nem detach.
+  #
+  # NAO existe limite de banda de rebuild para o data engine v1, que e o de
+  # todos os volumes daqui. replicaRebuildingBandwidthLimit (global) e
+  # spec.replicaRebuildingBandwidthLimit (por volume) so valem para v2 (SPDK);
+  # declara-los daria falsa sensacao de limite. Se precisar de mais folga no
+  # v1, o caminho e rolling reboot aguardando 7/7 healthy entre os nodes.
+  concurrentReplicaRebuildPerNodeLimit: 1
 
 preUpgradeChecker:
   jobEnabled: false
