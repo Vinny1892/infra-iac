@@ -86,6 +86,25 @@ load_deploy() {
 ) || exit 1
 
 # --- 5. Gates contra fixtures -------------------------------------------------
+# O teste direto de cada gate nao prova que o runner realmente os chama.
+# Registra a orquestracao para que a remocao de qualquer gate obrigatorio seja
+# observavel (e exercitada por mutacao no fim deste arquivo). Vem antes da
+# matriz de fixtures para que a remocao morra aqui, com o motivo proprio, e a
+# neutralizacao (`|| true`, que ainda chama o gate) morra na matriz.
+(
+  load_deploy
+  calls="$tmp/gate-calls"; : > "$calls"
+  gate_window() { echo window >> "$calls"; }
+  gate_nodes() { echo nodes >> "$calls"; }
+  gate_longhorn() { echo longhorn >> "$calls"; }
+  gate_argocd() { echo argocd >> "$calls"; }
+  gate_alerts() { echo alerts >> "$calls"; }
+  run_upgrade_gates pre >/dev/null || fail "runner recusou gates verdes"
+  expected=$'window\nnodes\nlonghorn\nargocd\nalerts'
+  [ "$(cat "$calls")" = "$expected" ] || fail "runner nao chamou todos os gates obrigatorios: $(tr '\n' ' ' < "$calls")"
+  exit 0
+) || exit 1
+
 fx="$tmp/fx"; mkdir -p "$fx"
 node_json() { # $1=regulus Ready, $2=danebola Ready, $3=danebola unschedulable
   cat <<EOF
@@ -157,24 +176,13 @@ echo '[{"labels":{"alertname":"KubeNodeNotReady","severity":"critical"},"status"
   expect bad run_upgrade_gates pre
   expect ok run_upgrade_gates post
   UPGRADE_POST_TIMEOUT_S=0 UPGRADE_POLL_S=0
-  VOLS=vols-degraded; expect bad run_upgrade_gates post
-  exit 0
-) || exit 1
-
-# O teste direto de cada gate acima nao prova que o runner realmente os chama.
-# Registra a orquestracao para que a remocao de qualquer gate obrigatorio seja
-# observavel (e exercitada por mutacao no fim deste arquivo).
-(
-  load_deploy
-  calls="$tmp/gate-calls"; : > "$calls"
-  gate_window() { echo window >> "$calls"; }
-  gate_nodes() { echo nodes >> "$calls"; }
-  gate_longhorn() { echo longhorn >> "$calls"; }
-  gate_argocd() { echo argocd >> "$calls"; }
-  gate_alerts() { echo alerts >> "$calls"; }
-  run_upgrade_gates pre >/dev/null || fail "runner recusou gates verdes"
-  expected=$'window\nnodes\nlonghorn\nargocd\nalerts'
-  [ "$(cat "$calls")" = "$expected" ] || fail "runner nao chamou todos os gates obrigatorios: $(tr '\n' ' ' < "$calls")"
+  VOLS=vols-degraded; expect bad run_upgrade_gates post; VOLS=vols-ok
+  # Cada gate reprovado tem de reprovar o runner. So registrar a chamada nao
+  # pega `gate_x || true`: o gate roda, mas a falha some.
+  NODES=nodes-notready; expect bad run_upgrade_gates post; NODES=nodes-ok
+  APPS=apps-bad; expect bad run_upgrade_gates post; APPS=apps-ok
+  ALERTS=alerts-crit; expect bad run_upgrade_gates post; ALERTS=alerts-ok
+  expect ok run_upgrade_gates post
   exit 0
 ) || exit 1
 
@@ -189,7 +197,7 @@ run_flow() { # run_flow <node> <action> <restore> <kubelet-other> <node-binary-v
     UPGRADE_LOCK_FILE="$tmp/lock" UPGRADE_POST_TIMEOUT_S=0 UPGRADE_POLL_S=0
     OTHER_VER="$4" NODE_VER="$5" NODE_SHA="$6" CUR_VER="$5"
     run_upgrade_gates() { echo "gates $1" >> "$log"; [ "${GATES_RED:-}" != 1 ]; }
-    gate_single_node() { echo "single $1" >> "$log"; }
+    gate_single_node() { echo "single $1" >> "$log"; [ "${SINGLE_RED:-}" != 1 ]; }
     get_vm_ip() { echo 10.0.0.1; }
     get_danebola_ip() { echo 10.0.0.2; }
     prepare_known_host() { :; }
@@ -231,6 +239,9 @@ if grep -q -- '-drain\| drain ' "$tmp/flow.log"; then fail "upgrade faz drain (p
 # gate pre vermelho: aborta sem tocar no node
 if GATES_RED=1 run_flow regulus upgrade "" "$prev" "$prev" "$prev_sha"; then fail "upgrade seguiu com gate vermelho"; fi
 if grep -q -E 'kc cordon|exec (snapshot|install)' "$tmp/flow.log"; then fail "gate vermelho mas o node foi tocado"; fi
+# outro node cordoned (gate_single_node vermelho): aborta sem tocar no node
+if SINGLE_RED=1 run_flow regulus upgrade "" "$prev" "$prev" "$prev_sha"; then fail "upgrade seguiu com outro node cordoned"; fi
+if grep -q -E 'kc cordon|exec (snapshot|install)' "$tmp/flow.log"; then fail "gate_single_node vermelho mas o node foi tocado"; fi
 # Snapshot vazio ou comando de copia falhando abortam antes do install.
 if SNAPSHOT_OUTPUT="" run_flow regulus upgrade "" "$prev" "$prev" "$prev_sha"; then fail "upgrade seguiu com snapshot vazio"; fi
 if grep -q 'exec install' "$tmp/flow.log"; then fail "snapshot vazio mas o binario foi trocado"; fi
@@ -381,6 +392,15 @@ if [ "${K3S_TEST_MUTANT:-}" != 1 ]; then
   mutation_rejected gate_alerts 'runner nao chamou todos os gates obrigatorios' '/^[[:space:]]*gate_alerts || falhas=/d'
   mutation_rejected gate_single_node "upgrade regulus sem o passo 'single vm-regulus-vnic'" \
     's/^[[:space:]]*gate_single_node "\$name" || exit 1/  : # gate_single_node neutralizado/'
+  # Neutralizacao: o gate roda (a orquestracao registra), mas a falha e engolida.
+  mutation_rejected gate_nodes_true 'run_upgrade_gates post deu ok (esperado bad) com NODES=nodes-notready' \
+    's/^\([[:space:]]*gate_nodes\) || falhas=.*/\1 || true/'
+  mutation_rejected gate_argocd_true 'run_upgrade_gates post deu ok (esperado bad) com NODES=nodes-ok VOLS=vols-ok ENG=eng-ok APPS=apps-bad' \
+    's/^\([[:space:]]*gate_argocd\) || falhas=.*/\1 || true/'
+  mutation_rejected gate_alerts_true 'run_upgrade_gates post deu ok (esperado bad) com NODES=nodes-ok VOLS=vols-ok ENG=eng-ok APPS=apps-ok ALERTS=alerts-crit' \
+    's/^\([[:space:]]*gate_alerts\) || falhas=.*/\1 || true/'
+  mutation_rejected gate_single_node_true 'upgrade seguiu com outro node cordoned' \
+    's/^\([[:space:]]*gate_single_node "\$name"\) || exit 1/\1 || true/'
   mutation_rejected snapshot_abort 'upgrade seguiu com snapshot vazio' \
     '/snapshot nao confirmado; upgrade abortado/d'
   mutation_rejected restore_sem_flag 'restore do datastore rodou sem --restore-datastore' \
