@@ -10,7 +10,8 @@ updateStrategy:
     maxSurge: 0
 
 service:
-  type: LoadBalancer
+  spec:
+    type: LoadBalancer
 
 # X-Forwarded-* só é confiável quando vem da Cloudflare.
 #

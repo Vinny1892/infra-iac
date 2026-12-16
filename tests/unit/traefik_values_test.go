@@ -99,4 +99,23 @@ func TestTraefikKeepsHostPortsAndPostQuantumTLS(t *testing.T) {
 			t.Errorf("traefik values %s = %v, want %v", name, c[0], c[1])
 		}
 	}
+	// TLSOption default: so grupos com ML-KEM, nenhuma curva classica pura.
+	wantCurves := []any{"X25519MLKEM768", "SecP384r1MLKEM1024", "SecP256r1MLKEM768"}
+	if got, _ := dig(values, "tlsOptions", "default", "curvePreferences").([]any); !reflect.DeepEqual(got, wantCurves) {
+		t.Errorf("traefik tlsOptions.default.curvePreferences = %v, want exactly %v", got, wantCurves)
+	}
+}
+
+// O chart 42.3.1+ recusa service.type (schema) e le o tipo de service.spec.
+// Sem LoadBalancer o MetalLB nao publica IP no Ingress status e o
+// external-dns para de criar registros.
+func TestTraefikServiceIsLoadBalancer(t *testing.T) {
+	t.Parallel()
+	values := traefikValues(t)
+	if got := dig(values, "service", "spec", "type"); got != "LoadBalancer" {
+		t.Errorf("traefik values service.spec.type = %v, want LoadBalancer", got)
+	}
+	if got := dig(values, "service", "type"); got != nil {
+		t.Errorf("traefik values service.type = %v: removed in chart 42.3.1, use service.spec.type", got)
+	}
 }
