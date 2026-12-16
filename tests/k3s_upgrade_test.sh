@@ -4,13 +4,13 @@
 # funcoes reais rodam com kubectl/ssh/systemctl substituidos por stubs.
 # Stubs (date, kc, systemctl...) sao chamados indiretamente pelas funcoes
 # carregadas com source, e as variaveis de configuracao sao lidas por elas.
-# shellcheck disable=SC2329,SC2034,SC1003
+# shellcheck disable=SC2329,SC2034,SC1003,SC2016
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 APPS="$ROOT/oci/tenancy/regulus/us_ashburn_1/applications"
 K3S="$APPS/k3s"
-DEPLOY="$K3S/deploy.sh"
+DEPLOY="${K3S_TEST_DEPLOY:-$K3S/deploy.sh}"
 INSTALL="$K3S/scripts/install-k3s.sh"
 NODE="$K3S/scripts/k3s-node-upgrade.sh"
 VM_HCL="$APPS/compute/vm/terragrunt.hcl"
@@ -161,10 +161,30 @@ echo '[{"labels":{"alertname":"KubeNodeNotReady","severity":"critical"},"status"
   exit 0
 ) || exit 1
 
+# O teste direto de cada gate acima nao prova que o runner realmente os chama.
+# Registra a orquestracao para que a remocao de qualquer gate obrigatorio seja
+# observavel (e exercitada por mutacao no fim deste arquivo).
+(
+  load_deploy
+  calls="$tmp/gate-calls"; : > "$calls"
+  gate_window() { echo window >> "$calls"; }
+  gate_nodes() { echo nodes >> "$calls"; }
+  gate_longhorn() { echo longhorn >> "$calls"; }
+  gate_argocd() { echo argocd >> "$calls"; }
+  gate_alerts() { echo alerts >> "$calls"; }
+  run_upgrade_gates pre >/dev/null || fail "runner recusou gates verdes"
+  expected=$'window\nnodes\nlonghorn\nargocd\nalerts'
+  [ "$(cat "$calls")" = "$expected" ] || fail "runner nao chamou todos os gates obrigatorios: $(tr '\n' ' ' < "$calls")"
+  exit 0
+) || exit 1
+
 # --- 6. Fluxo do upgrade/rollback (ordem das operacoes) ----------------------
 run_flow() { # run_flow <node> <action> <restore> <kubelet-other> <node-binary-version> <node-binary-sha>
   (
     load_deploy
+    # Um deploy mutado vive no tmp; preserve o caminho real das units para que a
+    # mutacao teste o gate, nao a localizacao do arquivo copiado.
+    OCI_UNIT_DIR=$(cd "$K3S/../.." && pwd)
     log="$tmp/flow.log"; : > "$log"
     UPGRADE_LOCK_FILE="$tmp/lock" UPGRADE_POST_TIMEOUT_S=0 UPGRADE_POLL_S=0
     OTHER_VER="$4" NODE_VER="$5" NODE_SHA="$6" CUR_VER="$5"
@@ -182,7 +202,10 @@ run_flow() { # run_flow <node> <action> <restore> <kubelet-other> <node-binary-v
       echo "exec $sub $*" >> "$log"
       case "$sub" in
         status) printf 'VERSION=%s\nBINARY_SHA256=%s\n' "$NODE_VER" "$NODE_SHA" ;;
-        snapshot) echo "SNAPSHOT_DIR=/var/lib/rancher/k3s/upgrade-backup/$NODE_VER-20261216T120000Z" ;;
+        snapshot)
+          [ "${SNAPSHOT_FAIL:-}" != 1 ] || return 1
+          printf '%s\n' "${SNAPSHOT_OUTPUT-SNAPSHOT_DIR=/var/lib/rancher/k3s/upgrade-backup/$NODE_VER-20261216T120000Z}"
+          ;;
       esac
     }
     upgrade_k3s_node "$1" "$2" "$3" > "$tmp/flow.out" 2>&1
@@ -196,7 +219,7 @@ prev_sha=$(pin K3S_PREV_BINARY_SHA256 "$DEPLOY")
 run_flow regulus upgrade "" "$prev" "$prev" "$prev_sha" || { cat "$tmp/flow.out"; fail "upgrade regulus falhou"; }
 for step in "gates pre" "kc cordon vm-regulus-vnic" "exec snapshot UPG_ROLE=server" \
             "exec install UPG_ROLE=server UPG_VERSION=$ver" "wait vm-regulus-vnic $ver" \
-            "kc uncordon vm-regulus-vnic" "gates post"; do
+            "kc uncordon vm-regulus-vnic" "gates post" "single vm-regulus-vnic"; do
   [ -n "$(line_of "$step")" ] || fail "upgrade regulus sem o passo '$step'"
 done
 [ "$(line_of "gates pre")" -lt "$(line_of "kc cordon")" ] || fail "cordon antes dos gates"
@@ -208,6 +231,11 @@ if grep -q -- '-drain\| drain ' "$tmp/flow.log"; then fail "upgrade faz drain (p
 # gate pre vermelho: aborta sem tocar no node
 if GATES_RED=1 run_flow regulus upgrade "" "$prev" "$prev" "$prev_sha"; then fail "upgrade seguiu com gate vermelho"; fi
 if grep -q -E 'kc cordon|exec (snapshot|install)' "$tmp/flow.log"; then fail "gate vermelho mas o node foi tocado"; fi
+# Snapshot vazio ou comando de copia falhando abortam antes do install.
+if SNAPSHOT_OUTPUT="" run_flow regulus upgrade "" "$prev" "$prev" "$prev_sha"; then fail "upgrade seguiu com snapshot vazio"; fi
+if grep -q 'exec install' "$tmp/flow.log"; then fail "snapshot vazio mas o binario foi trocado"; fi
+if SNAPSHOT_FAIL=1 run_flow regulus upgrade "" "$prev" "$prev" "$prev_sha"; then fail "upgrade seguiu com copia de seguranca falhando"; fi
+if grep -q 'exec install' "$tmp/flow.log"; then fail "copia de seguranca falhou mas o binario foi trocado"; fi
 
 # agent nao recebe snapshot; e recusa subir antes do server (version skew)
 run_flow danebola upgrade "" "$ver" "$prev" "$prev_sha" || { cat "$tmp/flow.out"; fail "upgrade danebola falhou"; }
@@ -231,6 +259,10 @@ grep -q "exec install UPG_ROLE=agent UPG_VERSION=$prev .*UPG_BINARY_SHA256=$prev
 if grep -q 'exec snapshot' "$tmp/flow.log"; then fail "rollback tirou snapshot"; fi
 if run_flow regulus rollback "" "$ver" "$ver" "$cur_sha"; then fail "rollback do server com agent ainda na nova"; fi
 snap=/var/lib/rancher/k3s/upgrade-backup/$prev-20261216T120000Z
+# Sem --restore-datastore, o rollback reinstala o binario anterior sem jamais
+# chamar restore, mesmo no server.
+run_flow regulus rollback "" "$prev" "$ver" "$cur_sha" || { cat "$tmp/flow.out"; fail "rollback sem restore falhou"; }
+if grep -q 'exec restore' "$tmp/flow.log"; then fail "restore do datastore rodou sem --restore-datastore"; fi
 run_flow regulus rollback "$snap" "$prev" "$ver" "$cur_sha" || { cat "$tmp/flow.out"; fail "rollback com restore falhou"; }
 [ "$(line_of "exec restore UPG_ROLE=server UPG_RESTORE_DIR=$snap")" -lt "$(line_of "exec install UPG_ROLE=server UPG_VERSION=$prev")" ] || \
   fail "restore do datastore depois do install"
@@ -248,7 +280,10 @@ if cli rollback-k3s --node danebola --restore-datastore "$snap"; then fail "rest
 if cli upgrade-k3s --node regulus --restore-datastore "$snap"; then fail "restore no upgrade aceito"; fi
 if cli rollback-k3s --node regulus --restore-datastore /tmp/x; then fail "restore fora do upgrade-backup aceito"; fi
 if cli rollback-k3s --node regulus --restore-datastore "$snap/../../server"; then fail "restore com .. aceito"; fi
-grep -q 'upgrade-k3s --node' "$tmp/cli.out" || bash "$DEPLOY" --help | grep -q 'upgrade-k3s --node' || fail "usage sem upgrade-k3s"
+# Nao encadeie o produtor ao grep -q sob pipefail: quando grep fecha cedo, bash
+# recebe SIGPIPE e o teste vira uma moeda (rc 141).
+bash "$DEPLOY" --help > "$tmp/help.out"
+grep -q 'upgrade-k3s --node' "$tmp/help.out" || fail "usage sem upgrade-k3s"
 
 # --- 8. Passo no node (k3s-node-upgrade.sh) ------------------------------------
 root="$tmp/node"; mkdir -p "$root/units" "$root/data/server/db" "$root/bin"
@@ -326,5 +361,30 @@ node_lib() { # node_lib <role> -> carrega o script do node com stubs
   if (cmd_install) 2>/dev/null; then fail "install aceitou arquitetura sem pin"; fi
   exit 0
 ) || exit 1
+
+# Mutacao rapida: cada copia remove exatamente uma protecao. A suite filha tem
+# de reprovar; se passar, os testes deixaram uma regressao de seguranca escapar.
+if [ "${K3S_TEST_MUTANT:-}" != 1 ]; then
+  mutation_rejected() { # mutation_rejected <nome> <falha-esperada> <sed-expr>
+    local name="$1" expected="$2" expr="$3" mutant="$tmp/deploy-$1.sh"
+    cp "$DEPLOY" "$mutant"
+    sed -i "$expr" "$mutant"
+    cmp -s "$DEPLOY" "$mutant" && fail "mutacao $name nao alterou deploy.sh"
+    if K3S_TEST_MUTANT=1 K3S_TEST_DEPLOY="$mutant" bash "$0" > "$tmp/mutation-$name.out" 2>&1; then
+      fail "mutacao $name sobreviveu (suite aceitou protecao removida)"
+    fi
+    grep -qF "$expected" "$tmp/mutation-$name.out" || \
+      fail "mutacao $name morreu pelo motivo errado: $(tr '\n' ' ' < "$tmp/mutation-$name.out")"
+  }
+  mutation_rejected gate_nodes 'runner nao chamou todos os gates obrigatorios' '/^[[:space:]]*gate_nodes || falhas=/d'
+  mutation_rejected gate_argocd 'runner nao chamou todos os gates obrigatorios' '/^[[:space:]]*gate_argocd || falhas=/d'
+  mutation_rejected gate_alerts 'runner nao chamou todos os gates obrigatorios' '/^[[:space:]]*gate_alerts || falhas=/d'
+  mutation_rejected gate_single_node "upgrade regulus sem o passo 'single vm-regulus-vnic'" \
+    's/^[[:space:]]*gate_single_node "\$name" || exit 1/  : # gate_single_node neutralizado/'
+  mutation_rejected snapshot_abort 'upgrade seguiu com snapshot vazio' \
+    '/snapshot nao confirmado; upgrade abortado/d'
+  mutation_rejected restore_sem_flag 'restore do datastore rodou sem --restore-datastore' \
+    's/^\([[:space:]]*\)if \[ -n "\$restore_dir" \]; then/\1if true; then/'
+fi
 
 echo "PASS: upgrade/rollback do K3s por node"
