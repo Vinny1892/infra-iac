@@ -50,6 +50,21 @@ func TestLonghornSeedMatchesRebuildLimit(t *testing.T) {
 		"seed e ArgoCD em par: concurrentReplicaRebuildPerNodeLimit = 1")
 }
 
+func TestMetalLBUsesApprovedPatchAndServedAPIs(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "0.16.2", seedHelmVersion(t, "metallb"),
+		"MetalLB deve usar o patch aprovado no parecer t_390d1e98")
+
+	path := k3sPath(t, "argocd", "manifests", "metallb", "ipaddresspool.yaml")
+	docs := decodeYAMLDocs(t, path)
+	require.Len(t, docs, 2)
+	for _, doc := range docs {
+		kind, _ := doc["kind"].(string)
+		assert.Equal(t, "metallb.io/v1beta1", doc["apiVersion"], "%s deve continuar em uma API servida pelo MetalLB 0.16.2", kind)
+	}
+}
+
 // MetalLB speaker: probes continuam ligados, mas toleram pico de CPU. Com
 // timeout de 1 s e 3 falhas, 30 s de CPU saturada reiniciavam o speaker.
 func TestMetalLBSpeakerProbesTolerateCPUStarvation(t *testing.T) {
@@ -101,6 +116,29 @@ func seedHelmValues(t *testing.T, name string) cty.Value {
 	}
 	t.Fatalf("helm_release.%s nao encontrado em %s", name, path)
 	return cty.NilVal
+}
+
+func seedHelmVersion(t *testing.T, name string) string {
+	t.Helper()
+	path := filepath.Join(repoRoot(t), "organisms", "oci", "k3s", "helms", "main.tf")
+	src, err := os.ReadFile(path)
+	require.NoError(t, err)
+	file, diags := hclsyntax.ParseConfig(src, path, hcl.InitialPos)
+	require.False(t, diags.HasErrors(), diags.Error())
+
+	for _, block := range file.Body.(*hclsyntax.Body).Blocks {
+		if block.Type != "resource" || len(block.Labels) != 2 ||
+			block.Labels[0] != "helm_release" || block.Labels[1] != name {
+			continue
+		}
+		attr, ok := block.Body.Attributes["version"]
+		require.True(t, ok, "helm_release.%s sem version", name)
+		val, diags := attr.Expr.Value(nil)
+		require.False(t, diags.HasErrors(), diags.Error())
+		return val.AsString()
+	}
+	t.Fatalf("helm_release.%s nao encontrado em %s", name, path)
+	return ""
 }
 
 func ctyAttr(t *testing.T, v cty.Value, name string) cty.Value {
