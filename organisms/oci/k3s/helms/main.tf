@@ -6,7 +6,7 @@ resource "helm_release" "metallb" {
   name             = "metallb"
   repository       = "https://metallb.github.io/metallb"
   chart            = "metallb"
-  version          = "0.16.1"
+  version          = "0.16.2"
   namespace        = "metallb-system"
   create_namespace = true
   timeout          = 600
@@ -16,7 +16,7 @@ resource "helm_release" "metallb" {
   values = [
     yamlencode({
       # O cluster usa somente L2Advertisement. O backend FRR-K8s e necessario
-      # apenas para BGP/BFD e, habilitado por padrao no chart 0.16.1, mantinha
+      # apenas para BGP/BFD e, habilitado por padrao no chart 0.16.x, mantinha
       # um DaemonSet extra em cada node sem qualquer peer configurado.
       frrk8s = {
         enabled = false
