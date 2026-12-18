@@ -92,8 +92,9 @@ spec:
           containers:
             - name: sync
               # Mesma imagem/digest do backup do Minecraft (card M8a): kubectl
-              # + sh, com variante ARM64.
-              image: alpine/k8s:1.33.1@sha256:7f8133af0dd210cb5b168f889c5bc77dd65ecc935f3e3cb72d1b98ff96bfed40
+              # + sh, com variante ARM64. kubectl 1.37: skew de +-1 minor vale
+              # contra o apiserver 1.36 (D1) e o 1.37 do futuro D2 (t_52e6f121).
+              image: alpine/k8s:1.37.4@sha256:cab28545efcaa712d0493994d01040683f625ee4db65aa43c37d8e666a65a887
               command:
                 - /bin/sh
                 - -ec

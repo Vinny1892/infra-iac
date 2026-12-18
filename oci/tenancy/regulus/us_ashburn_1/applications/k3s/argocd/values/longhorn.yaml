@@ -68,6 +68,14 @@ defaultSettings:
   # NAO REVERSIVEL: depois do upgrade, o longhorn-manager recusa downgrade
   # (checkLHUpgradePath). Rollback so por restore de backup.
   concurrentAutomaticEngineUpgradePerNodeLimit: 1
+  # Com a CPU saturada, o probe `longhorn version --client-only` do
+  # engine-image estourava o timeout default de 4s (12 restarts, t_25fdd028).
+  # Com 10s x 5 falhas sao 50s de tolerancia antes do restart, sem esconder
+  # um engine-image travado de vez. Mudar estes dois recria os pods do
+  # DaemonSet engine-image em rolling, um node por vez. O engine-image so
+  # entrega o binario e nao fica no caminho de I/O dos volumes.
+  engineImagePodLivenessProbeTimeout: 10
+  engineImagePodLivenessProbeFailureThreshold: 5
 
 # O job de pre-upgrade e hook Helm; no ArgoCD vira PreSync e rodaria a cada
 # sync. A propria doc do chart manda desligar sob GitOps. O manager refaz a

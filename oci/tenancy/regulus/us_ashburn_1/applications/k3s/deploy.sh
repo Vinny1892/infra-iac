@@ -46,9 +46,20 @@ SSH_OPTS=""
 # autenticado antes de executar. Atualizar a versao exige atualizar o hash no
 # mesmo commit; baixar get.k3s.io e executar no pipe nao e uma cadeia de supply
 # chain aceitavel.
-K3S_VERSION="v1.36.4+k3s1"
-K3S_INSTALL_URL="https://raw.githubusercontent.com/k3s-io/k3s/v1.36.4+k3s1/install.sh"
+K3S_VERSION="v1.36.7+k3s1"
+K3S_INSTALL_URL="https://raw.githubusercontent.com/k3s-io/k3s/v1.36.7+k3s1/install.sh"
 K3S_INSTALL_SHA256="46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"
+# O sha do install.sh nao pina o binario: o instalador confere o k3s-arm64
+# contra o sha256sum-arm64.txt da mesma release. Este e o hash do k3s-arm64
+# conferido na release (parecer t_004d2f63) e exigido pelo upgrade-k3s/join.
+K3S_BINARY_SHA256="07c1f431b6fb6a809092a530fe3050215592b6a853f1918b8273dcfc9406b21b"
+
+# Versao anterior fixada, alvo do rollback-k3s. Mesmo esquema de pin: ao subir
+# K3S_VERSION, a versao que sai vem para ca no mesmo commit.
+K3S_PREV_VERSION="v1.36.4+k3s1"
+K3S_PREV_INSTALL_URL="https://raw.githubusercontent.com/k3s-io/k3s/v1.36.4+k3s1/install.sh"
+K3S_PREV_INSTALL_SHA256="46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"
+K3S_PREV_BINARY_SHA256="c920706346d5ad4e5cd3c7bf1bb09ce71ebe07fec829e513e40f1caf98aed8bb"
 
 cleanup() {
   if [ -n "$TEMP_SSH_KEY" ] && [ -f "$TEMP_SSH_KEY" ]; then
@@ -281,6 +292,7 @@ export INSTALL_K3S_VERSION K3S_URL K3S_TOKEN
 sudo --preserve-env=INSTALL_K3S_VERSION,K3S_URL,K3S_TOKEN \
   sh "\$installer" agent --node-label workload=minecraft
 sudo chmod 600 /etc/systemd/system/k3s-agent.service.env
+printf '%s  %s\n' '$K3S_BINARY_SHA256' /usr/local/bin/k3s | sha256sum -c -
 unset K3S_TOKEN
 REMOTE_SCRIPT
 )
@@ -1139,13 +1151,306 @@ destroy() {
   terragrunt destroy --auto-approve
 }
 
+# ---------------------------------------------------------------------------
+# Upgrade/rollback do K3s, um node por chamada (upgrade-k3s / rollback-k3s).
+#
+# Metodo fechado no plano t_48869332: o pin vive aqui, o rollout roda so por
+# este script (nada de system-upgrade-controller nem SSH manual). Containers
+# sobrevivem ao restart do k3s (KillMode=process, Delegate=yes), entao basta
+# cordon, sem drain. O passo root no host e o scripts/k3s-node-upgrade.sh.
+# ---------------------------------------------------------------------------
+
+# Volumes Longhorn anexados que precisam estar healthy (7/7 no plano). Os
+# detached ficam com robustness "unknown" e nao contam. Se um volume novo
+# entrar no cluster, ajuste aqui ou exporte LONGHORN_EXPECTED_HEALTHY.
+LONGHORN_EXPECTED_HEALTHY="${LONGHORN_EXPECTED_HEALTHY:-7}"
+ALERTMANAGER_ALERTS_PATH="/api/v1/namespaces/monitoring/services/vmalertmanager-vmks:9093/proxy/api/v2/alerts?active=true&silenced=false&inhibited=false"
+# Espera maxima da pos-checagem (Longhorn reconstruindo replicas etc.).
+UPGRADE_POST_TIMEOUT_S="${UPGRADE_POST_TIMEOUT_S:-1800}"
+UPGRADE_POLL_S="${UPGRADE_POLL_S:-30}"
+UPGRADE_LOCK_FILE="${UPGRADE_LOCK_FILE:-${TMPDIR:-/tmp}/k3s-upgrade.lock}"
+K3S_UPGRADE_BACKUP_ROOT="/var/lib/rancher/k3s/upgrade-backup"
+
+kc() {
+  kubectl --kubeconfig "$KUBECONFIG_PATH" "$@"
+}
+
+k3s_node_name() {
+  case "$1" in
+    regulus) echo vm-regulus-vnic ;;
+    danebola) echo danebola-vnic ;;
+    *) return 1 ;;
+  esac
+}
+
+k3s_node_role() {
+  case "$1" in
+    regulus) echo server ;;
+    danebola) echo agent ;;
+    *) return 1 ;;
+  esac
+}
+
+# Janela proibida 03:15-05:00Z: backup do Longhorn as 04:00Z e patching
+# (apt-daily-upgrade) as 03:30Z numa VM e 04:30Z na outra. Reiniciar o k3s no
+# meio de um backup ou de um patch e somar dois eventos que derrubam volume.
+# Recebe HHMM em UTC.
+in_upgrade_blackout() {
+  local t=$((10#$1))
+  [ "$t" -ge 315 ] && [ "$t" -lt 500 ]
+}
+
+gate_window() {
+  local now
+  now=$(date -u +%H%M)
+  if in_upgrade_blackout "$now"; then
+    echo "FALHA: ${now:0:2}:${now:2:2}Z esta dentro da janela proibida 03:15-05:00Z (backup 04:00Z, patching 03:30/04:30Z)."
+    return 1
+  fi
+  echo "OK: ${now:0:2}:${now:2:2}Z fora da janela 03:15-05:00Z."
+}
+
+gate_nodes() {
+  local out total ready
+  out=$(kc get nodes -o json 2>/dev/null) || { echo "FALHA: API do k3s nao respondeu a 'get nodes'."; return 1; }
+  total=$(jq '.items | length' <<< "$out")
+  ready=$(jq '[.items[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True"))] | length' <<< "$out")
+  if [ "$total" != 2 ] || [ "$ready" != 2 ]; then
+    echo "FALHA: nodes Ready $ready/$total (esperado 2/2)."
+    return 1
+  fi
+  echo "OK: nodes Ready 2/2."
+}
+
+gate_longhorn() {
+  local vols engines healthy bad rebuilding
+  vols=$(kc -n longhorn-system get volumes.longhorn.io -o json 2>/dev/null) || { echo "FALHA: nao consegui listar volumes do Longhorn."; return 1; }
+  engines=$(kc -n longhorn-system get engines.longhorn.io -o json 2>/dev/null) || { echo "FALHA: nao consegui listar engines do Longhorn."; return 1; }
+  healthy=$(jq '[.items[] | select(.status.state == "attached" and .status.robustness == "healthy")] | length' <<< "$vols")
+  bad=$(jq -r '[.items[] | select(.status.state == "attached" and .status.robustness != "healthy") | "\(.metadata.name)=\(.status.robustness)"] | join(" ")' <<< "$vols")
+  # Rebuild em curso: replica em modo WO ou rebuildStatus com isRebuilding.
+  rebuilding=$(jq -r '[.items[] | select(
+      ((.status.rebuildStatus // {}) | to_entries | any(.value.isRebuilding == true))
+      or ((.status.replicaModeMap // {}) | to_entries | any(.value == "WO"))
+    ) | .metadata.name] | join(" ")' <<< "$engines")
+  if [ "$healthy" != "$LONGHORN_EXPECTED_HEALTHY" ] || [ -n "$bad" ] || [ -n "$rebuilding" ]; then
+    echo "FALHA: Longhorn $healthy/$LONGHORN_EXPECTED_HEALTHY healthy${bad:+; nao healthy: $bad}${rebuilding:+; rebuild em curso: $rebuilding}."
+    return 1
+  fi
+  echo "OK: Longhorn $healthy/$LONGHORN_EXPECTED_HEALTHY volumes healthy, sem rebuild."
+}
+
+gate_argocd() {
+  local apps total bad
+  apps=$(kc -n argocd get applications.argoproj.io -o json 2>/dev/null) || { echo "FALHA: nao consegui listar as Applications do ArgoCD."; return 1; }
+  total=$(jq '.items | length' <<< "$apps")
+  bad=$(jq -r '[.items[] | select(.status.sync.status != "Synced" or .status.health.status != "Healthy") | "\(.metadata.name)=\(.status.sync.status)/\(.status.health.status)"] | join(" ")' <<< "$apps")
+  if [ "$total" -eq 0 ] || [ -n "$bad" ]; then
+    echo "FALHA: ArgoCD com apps fora de Synced/Healthy: ${bad:-nenhuma Application encontrada}."
+    return 1
+  fi
+  echo "OK: ArgoCD $total/$total apps Synced/Healthy."
+}
+
+# Sem resposta do Alertmanager o gate reprova: "nao consegui perguntar" nao e
+# "nao ha alerta".
+gate_alerts() {
+  local alerts critical
+  alerts=$(kc get --raw "$ALERTMANAGER_ALERTS_PATH" 2>/dev/null) || { echo "FALHA: Alertmanager nao respondeu."; return 1; }
+  critical=$(jq -r '[.[] | select(.labels.severity == "critical" and .status.state == "active") | .labels.alertname] | unique | join(" ")' <<< "$alerts") \
+    || { echo "FALHA: resposta do Alertmanager ilegivel."; return 1; }
+  if [ -n "$critical" ]; then
+    echo "FALHA: alertas critical firing: $critical."
+    return 1
+  fi
+  echo "OK: nenhum alerta critical firing."
+}
+
+# Um node por vez: outro node cordoned indica upgrade em curso (ou abandonado)
+# nele. O proprio alvo pode estar cordoned: e a retomada de uma execucao que
+# parou no meio.
+gate_single_node() {
+  local target="$1" others
+  others=$(kc get nodes -o json 2>/dev/null \
+    | jq -r --arg t "$target" '[.items[] | select(.spec.unschedulable == true and .metadata.name != $t) | .metadata.name] | join(" ")') \
+    || { echo "FALHA: API do k3s nao respondeu."; return 1; }
+  if [ -n "$others" ]; then
+    echo "FALHA: outro node esta cordoned ($others); um node por vez."
+    return 1
+  fi
+  echo "OK: nenhum outro node cordoned."
+}
+
+# pre: todos os gates, de uma vez, para o relatorio mostrar tudo que falta.
+# post: os mesmos, menos a janela, com espera de ate UPGRADE_POST_TIMEOUT_S.
+run_upgrade_gates() {
+  local phase="$1" falhas elapsed=0
+  while :; do
+    falhas=0
+    echo "--- gates ($phase) ---"
+    if [ "$phase" = pre ]; then gate_window || falhas=$((falhas + 1)); fi
+    gate_nodes || falhas=$((falhas + 1))
+    gate_longhorn || falhas=$((falhas + 1))
+    gate_argocd || falhas=$((falhas + 1))
+    gate_alerts || falhas=$((falhas + 1))
+    [ "$falhas" -eq 0 ] && return 0
+    if [ "$phase" = pre ] || [ "$elapsed" -ge "$UPGRADE_POST_TIMEOUT_S" ]; then
+      echo "ERROR: $falhas gate(s) reprovado(s) na fase $phase."
+      return 1
+    fi
+    echo "  $falhas gate(s) pendente(s); nova checagem em ${UPGRADE_POLL_S}s (${elapsed}/${UPGRADE_POST_TIMEOUT_S}s)..."
+    sleep "$UPGRADE_POLL_S"
+    elapsed=$((elapsed + UPGRADE_POLL_S))
+  done
+}
+
+node_kubelet_version() {
+  kc get node "$1" -o jsonpath='{.status.nodeInfo.kubeletVersion}' 2>/dev/null || true
+}
+
+wait_node_version() {
+  local name="$1" version="$2" tries="${3:-60}" i out
+  for i in $(seq 1 "$tries"); do
+    out=$(kc get node "$name" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    if [ "$out" = "$version True" ]; then
+      echo "  $name Ready em $version."
+      return 0
+    fi
+    echo "  $name: '${out:-API indisponivel}' ($i/$tries); aguardando 10s..."
+    sleep 10
+  done
+  echo "ERROR: $name nao ficou Ready em $version."
+  return 1
+}
+
+# Executa um subcomando do k3s-node-upgrade.sh como root no node. Os
+# parametros vao como UPG_*=valor; todos sao constantes deste script ou ja
+# validados por formato (o diretorio do restore), entao as aspas simples bastam.
+k3s_node_exec() {
+  local ip="$1" port="$2" sub="$3" script_b64 envs="" kv
+  shift 3
+  for kv in "$@"; do envs="$envs '$kv'"; done
+  script_b64=$(base64 -w0 "$SCRIPT_DIR/scripts/k3s-node-upgrade.sh")
+  ssh -n -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$ip" \
+    "f=\$(mktemp); printf '%s' '$script_b64' | base64 --decode > \"\$f\"; sudo env$envs bash \"\$f\" $sub; rc=\$?; rm -f \"\$f\"; exit \$rc"
+}
+
+# upgrade_k3s_node <regulus|danebola> <upgrade|rollback> [restore_dir]
+upgrade_k3s_node() {
+  local node="$1" action="$2" restore_dir="${3:-}"
+  local name role ip fingerprint port current status cur_ver cur_sha
+  local version url sha bin_sha other other_ver snapshot_dir=""
+
+  name=$(k3s_node_name "$node") || { echo "ERROR: node invalido '$node' (regulus|danebola)."; exit 1; }
+  role=$(k3s_node_role "$node")
+  if [ "$action" = upgrade ]; then
+    version="$K3S_VERSION"; url="$K3S_INSTALL_URL"; sha="$K3S_INSTALL_SHA256"; bin_sha="$K3S_BINARY_SHA256"
+  else
+    version="$K3S_PREV_VERSION"; url="$K3S_PREV_INSTALL_URL"; sha="$K3S_PREV_INSTALL_SHA256"; bin_sha="$K3S_PREV_BINARY_SHA256"
+  fi
+
+  # Duas execucoes simultaneas a partir do mercurio furariam o "um node por
+  # vez" antes de qualquer cordon aparecer na API.
+  exec 9> "$UPGRADE_LOCK_FILE"
+  flock -n 9 || { echo "ERROR: outro upgrade/rollback do k3s em andamento ($UPGRADE_LOCK_FILE)."; exit 1; }
+
+  echo "==> $action do k3s em $node ($name, $role) para $version"
+
+  # Version skew: o kubelet nao pode ficar a frente do apiserver. No upgrade o
+  # server vai primeiro; no rollback, o agent.
+  if [ "$role" = agent ] && [ "$action" = upgrade ]; then
+    other=vm-regulus-vnic
+  elif [ "$role" = server ] && [ "$action" = rollback ]; then
+    other=danebola-vnic
+  fi
+  if [ -n "${other:-}" ]; then
+    other_ver=$(node_kubelet_version "$other")
+    if [ "$other_ver" != "$version" ]; then
+      echo "ERROR: $other roda '${other_ver:-desconhecida}'; faca $action nele primeiro (esperado $version)."
+      exit 1
+    fi
+  fi
+
+  gate_single_node "$name" || exit 1
+  if [ "$action" = upgrade ]; then
+    run_upgrade_gates pre || exit 1
+  else
+    # Rollback e o caminho de emergencia: os gates provavelmente estao
+    # vermelhos justamente pelo que motivou o rollback. Ficam no relatorio,
+    # sem bloquear.
+    run_upgrade_gates pre || echo "AVISO: gates reprovados; seguindo porque e rollback."
+  fi
+
+  if [ "$role" = server ]; then
+    ip=$( (cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip) )
+    fingerprint="$REGULUS_SSH_HOST_KEY_SHA256"
+  else
+    ip=$(get_danebola_ip)
+    fingerprint="$DANEBOLA_SSH_HOST_KEY_SHA256"
+  fi
+  [ -n "${ip:-}" ] || { echo "ERROR: IP de $node indisponivel; a unit tem state?"; exit 1; }
+  prepare_known_host "$ip" "$fingerprint" "$(tr '[:lower:]' '[:upper:]' <<< "$node")"
+  port=$(detect_ssh_port "$ip")
+
+  status=$(k3s_node_exec "$ip" "$port" status "UPG_ROLE=$role") \
+    || { echo "ERROR: nao consegui ler o estado do k3s em $node."; exit 1; }
+  cur_ver=$(sed -n 's/^VERSION=//p' <<< "$status")
+  cur_sha=$(sed -n 's/^BINARY_SHA256=//p' <<< "$status")
+  current=$(node_kubelet_version "$name")
+  echo "  node: binario $cur_ver, kubelet $current"
+
+  # Idempotente: ja na versao e com o binario do pin, e nada a restaurar.
+  if [ "$cur_ver" = "$version" ] && [ "$cur_sha" = "$bin_sha" ] && [ -z "$restore_dir" ]; then
+    echo "==> $node ja roda $version com o binario fixado; nada a instalar."
+    kc uncordon "$name"
+  else
+    kc cordon "$name"
+    if [ "$role" = server ] && [ "$action" = upgrade ]; then
+      echo "==> Snapshot do datastore (sqlite) antes de trocar o binario..."
+      local snap_out
+      snap_out=$(k3s_node_exec "$ip" "$port" snapshot "UPG_ROLE=server") || snap_out=""
+      snapshot_dir=$(sed -n 's/^SNAPSHOT_DIR=//p' <<< "$snap_out")
+      [ -n "$snapshot_dir" ] || { echo "ERROR: snapshot nao confirmado; upgrade abortado com $name cordoned (binario intocado)."; exit 1; }
+      echo "  snapshot em $snapshot_dir (use-o em rollback-k3s --restore-datastore)."
+      wait_node_version "$name" "$cur_ver" 30 || exit 1
+    fi
+    if [ -n "$restore_dir" ]; then
+      echo "==> RESTAURANDO o datastore de $restore_dir (destrutivo)..."
+      k3s_node_exec "$ip" "$port" restore "UPG_ROLE=server" "UPG_RESTORE_DIR=$restore_dir" \
+        || { echo "ERROR: restore falhou; confira $restore_dir e o estado do k3s em $node antes de repetir."; exit 1; }
+    fi
+    echo "==> Instalando $version em $node..."
+    if ! k3s_node_exec "$ip" "$port" install "UPG_ROLE=$role" "UPG_VERSION=$version" \
+        "UPG_INSTALL_URL=$url" "UPG_INSTALL_SHA256=$sha" "UPG_BINARY_SHA256=$bin_sha"; then
+      echo "ERROR: install falhou; $name segue cordoned. Rode de novo ou rollback-k3s --node $node."
+      exit 1
+    fi
+    wait_node_version "$name" "$version" 60 || { echo "  $name segue cordoned."; exit 1; }
+    kc uncordon "$name"
+  fi
+
+  if ! run_upgrade_gates post; then
+    echo "ERROR: pos-checagem reprovada depois de $action em $node.${snapshot_dir:+ Snapshot: $snapshot_dir}"
+    exit 1
+  fi
+  echo "OK: $node em $version, gates verdes.${snapshot_dir:+ Snapshot: $snapshot_dir}"
+}
+
 usage() {
   echo "Usage: $0 [--use-mercurio-key] [deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy]"
+  echo "       $0 [--use-mercurio-key] upgrade-k3s --node <regulus|danebola>"
+  echo "       $0 [--use-mercurio-key] rollback-k3s --node <regulus|danebola> [--restore-datastore <dir>]"
   echo ""
   echo "  ssh-crypto          exige KEX pos-quantico e host key ed25519 no sshd das"
   echo "                       duas VMs, sem reprovisionar nada."
   echo "  flannel-wireguard   troca o overlay de vxlan para wireguard com PSK"
   echo "                       (reinicia o k3s dos dois nodes; reverte se falhar)."
+  echo "  upgrade-k3s         instala K3S_VERSION em UM node (--node), com gates"
+  echo "                       antes/depois e snapshot do datastore no server."
+  echo "                       Ordem: regulus, depois danebola."
+  echo "  rollback-k3s        reinstala K3S_PREV_VERSION em UM node. Ordem inversa."
+  echo "                       --restore-datastore <dir> (so regulus) restaura o"
+  echo "                       snapshot: DESTRUTIVO, peca confirmacao ao Leo antes."
   echo ""
   echo "  --use-mercurio-key  usa a chave dedicada do Mercurio; sem a flag,"
   echo "                       usa a chave pessoal do operador (padrao)."
@@ -1155,10 +1460,42 @@ usage() {
   echo "abertos para a internet."
 }
 
+# Modo biblioteca para os testes (tests/k3s_upgrade_test.sh): carrega as
+# funcoes e para antes de interpretar argumentos ou falar com qualquer coisa.
+if [ "${DEPLOY_SH_LIB_ONLY:-}" = 1 ]; then
+  # shellcheck disable=SC2317 # o exit so roda quando executado, nao com source
+  return 0 2>/dev/null || exit 0
+fi
+
 MODE="deploy"
 MODE_SET=false
-for arg in "$@"; do
+K3S_NODE=""
+RESTORE_DATASTORE_DIR=""
+while [ "$#" -gt 0 ]; do
+  arg="$1"
+  shift
   case "$arg" in
+    --node)
+      # Um node por chamada: repetir a flag ou passar lista e erro, nao fila.
+      if [ -n "$K3S_NODE" ]; then
+        echo "ERROR: --node aceita UM node por chamada."
+        exit 1
+      fi
+      K3S_NODE="${1:-}"
+      shift || true
+      if ! k3s_node_name "$K3S_NODE" >/dev/null; then
+        echo "ERROR: --node deve ser regulus ou danebola (veio '$K3S_NODE')."
+        exit 1
+      fi
+      ;;
+    --restore-datastore)
+      RESTORE_DATASTORE_DIR="${1:-}"
+      shift || true
+      if [[ ! "$RESTORE_DATASTORE_DIR" =~ ^$K3S_UPGRADE_BACKUP_ROOT/[A-Za-z0-9.+_-]+/?$ ]]; then
+        echo "ERROR: --restore-datastore exige um snapshot em $K3S_UPGRADE_BACKUP_ROOT/<versao>-<ts>."
+        exit 1
+      fi
+      ;;
     --use-mercurio-key)
       SSH_KEY_REF="$MERCURIO_SSH_KEY_REF"
       SSH_PUBLIC_KEY_REF="$MERCURIO_SSH_PUBLIC_KEY_REF"
@@ -1174,7 +1511,7 @@ for arg in "$@"; do
       fi
       export K3S_ONEPASSWORD_SERVICE_ACCOUNT_TOKEN="$OP_SERVICE_ACCOUNT_TOKEN"
       ;;
-    deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy)
+    deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy|upgrade-k3s|rollback-k3s)
       if [ "$MODE_SET" = true ]; then
         echo "ERROR: informe apenas um modo de execucao."
         usage
@@ -1194,6 +1531,25 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+case "$MODE" in
+  upgrade-k3s|rollback-k3s)
+    if [ -z "$K3S_NODE" ]; then
+      echo "ERROR: $MODE exige --node <regulus|danebola>."
+      exit 1
+    fi
+    ;;
+  *)
+    if [ -n "$K3S_NODE" ]; then
+      echo "ERROR: --node so vale com upgrade-k3s ou rollback-k3s."
+      exit 1
+    fi
+    ;;
+esac
+if [ -n "$RESTORE_DATASTORE_DIR" ] && { [ "$MODE" != rollback-k3s ] || [ "$K3S_NODE" != regulus ]; }; then
+  echo "ERROR: --restore-datastore so vale com rollback-k3s --node regulus (o datastore vive no server)."
+  exit 1
+fi
 
 case "$MODE" in
   deploy)
@@ -1274,6 +1630,16 @@ case "$MODE" in
     preflight_check
     prepare_ssh_key
     destroy
+    ;;
+  upgrade-k3s)
+    preflight_check
+    prepare_ssh_key
+    upgrade_k3s_node "$K3S_NODE" upgrade
+    ;;
+  rollback-k3s)
+    preflight_check
+    prepare_ssh_key
+    upgrade_k3s_node "$K3S_NODE" rollback "$RESTORE_DATASTORE_DIR"
     ;;
   *)
     usage

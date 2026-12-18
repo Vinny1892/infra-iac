@@ -6,9 +6,12 @@ exec > >(tee /var/log/k3s-install.log) 2>&1
 
 PUBLIC_IP="${1:?Usage: $0 <PUBLIC_IP> [DNS_NAME]}"
 DNS_NAME="${2:-}"
-K3S_VERSION="v1.36.4+k3s1"
-K3S_INSTALL_URL="https://raw.githubusercontent.com/k3s-io/k3s/v1.36.4+k3s1/install.sh"
+K3S_VERSION="v1.36.7+k3s1"
+K3S_INSTALL_URL="https://raw.githubusercontent.com/k3s-io/k3s/v1.36.7+k3s1/install.sh"
 K3S_INSTALL_SHA256="46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad"
+# Hash do k3s-arm64 da mesma release; o sha do install.sh sozinho nao pina o
+# binario (o instalador confere contra o sha256sum-arm64.txt baixado junto).
+K3S_BINARY_SHA256="07c1f431b6fb6a809092a530fe3050215592b6a853f1918b8273dcfc9406b21b"
 
 # Quem disputa o lock do apt no primeiro boot NAO e o apt-daily: e o snap do
 # Oracle Cloud Agent, que roda `/bin/apt update` sozinho quando a instancia sobe
@@ -61,6 +64,7 @@ INSTALL_K3S_VERSION="${K3S_VERSION}" sh "$INSTALLER" server \
   --disable=traefik \
   --disable=servicelb \
   "${TLS_SANS[@]}"
+printf '%s  %s\n' "$K3S_BINARY_SHA256" /usr/local/bin/k3s | sha256sum -c -
 
 echo "==> Aguardando K3s ficar Ready..."
 until /usr/local/bin/kubectl get nodes 2>/dev/null | grep -q " Ready"; do

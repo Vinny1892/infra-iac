@@ -6,7 +6,7 @@ resource "helm_release" "metallb" {
   name             = "metallb"
   repository       = "https://metallb.github.io/metallb"
   chart            = "metallb"
-  version          = "0.16.1"
+  version          = "0.16.2"
   namespace        = "metallb-system"
   create_namespace = true
   timeout          = 600
@@ -16,7 +16,7 @@ resource "helm_release" "metallb" {
   values = [
     yamlencode({
       # O cluster usa somente L2Advertisement. O backend FRR-K8s e necessario
-      # apenas para BGP/BFD e, habilitado por padrao no chart 0.16.1, mantinha
+      # apenas para BGP/BFD e, habilitado por padrao no chart 0.16.x, mantinha
       # um DaemonSet extra em cada node sem qualquer peer configurado.
       frrk8s = {
         enabled = false
@@ -29,6 +29,8 @@ resource "helm_release" "metallb" {
             effect   = "NoSchedule"
           }
         ]
+        # Em par com argocd/values/metallb.yaml (Application metallb), que
+        # assume o chart depois do bootstrap; TestMetalLBSeedAndArgoInPair.
         # Default do chart: timeout 1 s, 3 falhas a cada 10 s. Em 15/12/2026 um
         # rebuild do Longhorn saturou a unica OCPU da danebola (PSI cpu ~0,9) e o
         # /healthz local nao respondia em 1 s: o kubelet reiniciava um speaker
@@ -256,7 +258,7 @@ resource "helm_release" "argocd" {
   name             = "argocd"
   repository       = "https://argoproj.github.io/argo-helm"
   chart            = "argo-cd"
-  version          = "10.4.2"
+  version          = "10.20.12"
   namespace        = "argocd"
   create_namespace = true
   timeout          = 600

@@ -2,6 +2,9 @@ provider: cloudflare
 
 extraArgs:
   - --cloudflare-proxied
+  # v0.22 mudou o prefixo padrao para external-dns.kubernetes.io. Durante a
+  # migracao, leia tambem as annotations alpha existentes para nao remover DNS.
+  - --enable-legacy-annotation-prefix
 
 env:
   - name: CF_API_TOKEN
