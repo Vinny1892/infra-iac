@@ -3,12 +3,8 @@
 package unit
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
@@ -72,29 +68,4 @@ func TestLonghornPreUpgradeCheckerUnderGitOps(t *testing.T) {
 	if v, has := puc["upgradeVersionCheck"]; has {
 		assert.Equal(t, true, v, "upgradeVersionCheck protege contra downgrade; nao desligar")
 	}
-}
-
-// seedHelmReleaseAttr avalia um atributo literal (ex.: version) do
-// helm_release `name` em organisms/oci/k3s/helms/main.tf.
-func seedHelmReleaseAttr(t *testing.T, name, attrName string) cty.Value {
-	t.Helper()
-	path := filepath.Join(repoRoot(t), "organisms", "oci", "k3s", "helms", "main.tf")
-	src, err := os.ReadFile(path)
-	require.NoError(t, err)
-	file, diags := hclsyntax.ParseConfig(src, path, hcl.InitialPos)
-	require.False(t, diags.HasErrors(), diags.Error())
-
-	for _, block := range file.Body.(*hclsyntax.Body).Blocks {
-		if block.Type != "resource" || len(block.Labels) != 2 ||
-			block.Labels[0] != "helm_release" || block.Labels[1] != name {
-			continue
-		}
-		attr, ok := block.Body.Attributes[attrName]
-		require.True(t, ok, "helm_release.%s sem %s", name, attrName)
-		val, diags := attr.Expr.Value(nil)
-		require.False(t, diags.HasErrors(), diags.Error())
-		return val
-	}
-	t.Fatalf("helm_release.%s nao encontrado em %s", name, path)
-	return cty.NilVal
 }
