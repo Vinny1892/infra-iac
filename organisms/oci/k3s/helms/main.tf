@@ -198,10 +198,12 @@ resource "helm_release" "cert_manager" {
 # =============================================================================
 
 resource "helm_release" "longhorn" {
-  name             = "longhorn"
-  repository       = "https://charts.longhorn.io"
-  chart            = "longhorn"
-  version          = "1.12.1"
+  name       = "longhorn"
+  repository = "https://charts.longhorn.io"
+  chart      = "longhorn"
+  # Em par com argocd/apps/longhorn.yaml. Nunca baixe este pin: o
+  # longhorn-manager recusa downgrade e entra em CrashLoop.
+  version          = "1.12.2"
   namespace        = "longhorn-system"
   create_namespace = true
   # Menor que os demais releases de proposito. Com `wait = false` a instalacao
@@ -223,6 +225,8 @@ resource "helm_release" "longhorn" {
         # Um rebuild por node, em par com argocd/values/longhorn.yaml (motivo
         # la). Varios rebuilds simultaneos esgotam a OCPU da danebola.
         concurrentReplicaRebuildPerNodeLimit = 1
+        # Engine upgrade automatico, um por node, em par com o ArgoCD.
+        concurrentAutomaticEngineUpgradePerNodeLimit = 1
         # Sem esta flag o job longhorn-uninstall se recusa a concluir e o
         # `terragrunt destroy` falha com BackoffLimitExceeded, deixando o
         # longhorn e o cert-manager (preso por depends_on) orfaos no state.
