@@ -10,7 +10,7 @@
 # roda com no-new-privileges), e o user_data da instancia nao pode mudar:
 # metadata nova forca REPLACEMENT na OCI e apagaria o /opt/data.
 #
-# Faz tres coisas, todas idempotentes:
+# Faz quatro coisas, todas idempotentes:
 #   1. sshd so com KEX pos-quantico (sntrup761x25519) e host key ed25519 — o
 #      mesmo drop-in que o `deploy.sh ssh-crypto` poe na regulus e na danebola;
 #   2. religa unattended-upgrades e os timers apt-daily, que o user_data desliga
@@ -18,7 +18,12 @@
 #   3. remove pins obsoletos de *.vinny.dev.br no /etc/hosts. O de
 #      grafana-mcp apontava para um IP privado antigo da regulus e deixava o MCP
 #      do Grafana inacessivel; alem disso, o Traefik agora so aceita ML-KEM, que
-#      o OpenSSL 3.0 daqui nao fala, entao o caminho tem de ser pelo Cloudflare.
+#      o OpenSSL 3.0 daqui nao fala, entao o caminho tem de ser pelo Cloudflare;
+#   4. zram (swap comprimido em RAM, sem disco) e earlyoom. Em 18/12/2026 um
+#      render de video do Leo levou o commit a 131% da RAM (1 vCPU, 6 GB, sem
+#      swap): o kernel ficou descartando cache por ~1h20, o OOM killer nunca
+#      agiu e a VM so voltou com reset pela OCI. O zram da folga para picos; o
+#      earlyoom mata o maior processo antes do travamento, nao o sshd.
 #
 # A validacao do sshd e local e nao precisa de chave: a troca de chaves
 # acontece antes da autenticacao, entao "Permission denied" prova que o KEX
@@ -65,6 +70,28 @@ for unit in unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer;
   systemctl is-active --quiet "$unit" || { echo "ERROR: $unit nao esta ativo."; exit 1; }
 done
 echo "  unattended-upgrades e timers apt enabled e ativos."
+
+echo "==> memoria (zram + earlyoom)"
+export DEBIAN_FRONTEND=noninteractive
+if ! dpkg -s systemd-zram-generator earlyoom >/dev/null 2>&1; then
+  apt-get -o DPkg::Lock::Timeout=300 update -q
+  apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends systemd-zram-generator earlyoom
+fi
+printf '%s\n' '[zram0]' 'zram-size = ram / 2' 'compression-algorithm = zstd' 'swap-priority = 100' \
+  > /etc/systemd/zram-generator.conf
+# Com zram, swap e barato: swappiness alta e sem readahead de pagina.
+printf '%s\n' 'vm.swappiness = 100' 'vm.page-cluster = 0' > /etc/sysctl.d/90-zram.conf
+sysctl -q --system
+# Mata quando sobrar menos de 8% de RAM E menos de 15% de swap; nunca o sshd nem o systemd.
+printf '%s\n' "EARLYOOM_ARGS=\"-r 3600 -m 8 -s 15 --avoid '^(sshd|systemd|systemd-journal|systemd-logind|dbus-daemon)\$'\"" \
+  > /etc/default/earlyoom
+systemctl daemon-reload
+systemctl start systemd-zram-setup@zram0.service
+systemctl enable --quiet earlyoom
+systemctl restart earlyoom
+swapon --show=NAME --noheadings | grep -qx /dev/zram0 || { echo "ERROR: zram0 nao virou swap."; exit 1; }
+systemctl is-active --quiet earlyoom || { echo "ERROR: earlyoom nao esta ativo."; exit 1; }
+echo "  zram0 de $(swapon --show=SIZE --noheadings /dev/zram0) e earlyoom ativos."
 
 echo "==> sshd (porta $PORT)"
 systemd-run --unit=mercurio-pqc-rollback --on-active=180 \
