@@ -282,6 +282,8 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: mcp
     - server: https://kubernetes.default.svc
+      namespace: oraculo
+    - server: https://kubernetes.default.svc
       namespace: teamspeak
   clusterResourceWhitelist:
     - group: ""

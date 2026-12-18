@@ -1,0 +1,38 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: oraculo-vinny-dev-br
+  namespace: oraculo
+spec:
+  secretName: oraculo-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - oraculo.vinny.dev.br
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: oraculo
+  namespace: oraculo
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: oraculo.vinny.dev.br
+    traefik.ingress.kubernetes.io/router.middlewares: oraculo-redirect-https@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: oraculo.vinny.dev.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: oraculo
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - oraculo.vinny.dev.br
+      secretName: oraculo-tls

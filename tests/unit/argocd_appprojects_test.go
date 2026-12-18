@@ -69,7 +69,7 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 		"oci-observability":    {namespaces: []string{"kube-system", "monitoring"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-storage":          {namespaces: []string{"longhorn-system"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding", "scheduling.k8s.io/PriorityClass", "storage.k8s.io/StorageClass"}},
 		"oci-honeypot":         {namespaces: []string{"honeypot"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
-		"oci-workloads":        {namespaces: []string{"ai-memory", "fortuna", "mcp", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
+		"oci-workloads":        {namespaces: []string{"ai-memory", "fortuna", "mcp", "oraculo", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
 	}
 
 	if len(projects) != len(expected) {
@@ -192,8 +192,8 @@ func loadOCIArgoManifests(t *testing.T) (map[string]argoManifest, []argoManifest
 			t.Fatal(err)
 		}
 	}
-	if len(applications) != 23 {
-		t.Fatalf("expected 23 OCI Applications, got %d", len(applications))
+	if len(applications) != 24 {
+		t.Fatalf("expected 24 OCI Applications, got %d", len(applications))
 	}
 	return projects, applications
 }

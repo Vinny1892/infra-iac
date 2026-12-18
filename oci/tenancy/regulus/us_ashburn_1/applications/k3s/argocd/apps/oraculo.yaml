@@ -1,0 +1,41 @@
+# Oraculo: inventario privado dos projetos do Vinicius.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: oraculo
+  namespace: argocd
+  annotations:
+    # ESO, cert-manager/issuer, Traefik e Longhorn ja precisam estar prontos.
+    argocd.argoproj.io/sync-wave: "4"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: oci-workloads
+  source:
+    repoURL: https://github.com/Vinny1892/infra-iac.git
+    targetRevision: master
+    path: oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/oraculo
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: oraculo
+  syncPolicy:
+    automated:
+      # Fail-closed enquanto o digest da v0.1.0 ainda e placeholder. O Atlas
+      # troca o digest e habilita o sync no mesmo commit antes do merge.
+      enabled: false
+      prune: true
+      selfHeal: true
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/warn: restricted
+        pod-security.kubernetes.io/audit: restricted
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 2m
