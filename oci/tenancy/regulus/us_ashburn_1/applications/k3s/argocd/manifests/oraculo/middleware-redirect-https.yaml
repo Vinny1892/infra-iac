@@ -1,0 +1,12 @@
+# Mantem uma rota HTTP apenas para devolver redirect permanente; o app nunca e
+# servido em claro. Sem router.entrypoints no Ingress, o router existe tanto em
+# web quanto em websecure, seguindo o padrao da Fortuna.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-https
+  namespace: oraculo
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true
