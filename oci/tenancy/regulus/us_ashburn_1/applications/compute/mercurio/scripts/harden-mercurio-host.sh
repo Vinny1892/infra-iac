@@ -80,28 +80,6 @@ for unit in unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer;
 done
 echo "  unattended-upgrades e timers apt enabled e ativos."
 
-echo "==> memoria (zram + earlyoom)"
-export DEBIAN_FRONTEND=noninteractive
-if ! dpkg -s systemd-zram-generator earlyoom >/dev/null 2>&1; then
-  apt-get -o DPkg::Lock::Timeout=300 update -q
-  apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends systemd-zram-generator earlyoom
-fi
-printf '%s\n' '[zram0]' 'zram-size = ram / 2' 'compression-algorithm = zstd' 'swap-priority = 100' \
-  > /etc/systemd/zram-generator.conf
-# Com zram, swap e barato: swappiness alta e sem readahead de pagina.
-printf '%s\n' 'vm.swappiness = 100' 'vm.page-cluster = 0' > /etc/sysctl.d/90-zram.conf
-sysctl -q --system
-# Mata quando sobrar menos de 8% de RAM E menos de 15% de swap; nunca o sshd nem o systemd.
-printf '%s\n' "EARLYOOM_ARGS=\"-r 3600 -m 8 -s 15 --avoid '^(sshd|systemd|systemd-journal|systemd-logind|dbus-daemon)\$'\"" \
-  > /etc/default/earlyoom
-systemctl daemon-reload
-systemctl start systemd-zram-setup@zram0.service
-systemctl enable --quiet earlyoom
-systemctl restart earlyoom
-swapon --show=NAME --noheadings | grep -qx /dev/zram0 || { echo "ERROR: zram0 nao virou swap."; exit 1; }
-systemctl is-active --quiet earlyoom || { echo "ERROR: earlyoom nao esta ativo."; exit 1; }
-echo "  zram0 de $(swapon --show=SIZE --noheadings /dev/zram0) e earlyoom ativos."
-
 echo "==> sshd (porta $PORT)"
 systemd-run --unit=mercurio-pqc-rollback --on-active=180 \
   /bin/sh -c "rm -f $DROPIN; systemctl restart ssh" >/dev/null
@@ -129,3 +107,27 @@ case "$neg" in *"no matching key exchange method"*) ;; *) echo "ERROR: KEX class
 systemctl stop mercurio-pqc-rollback.timer 2>/dev/null || true
 systemctl reset-failed mercurio-pqc-rollback.timer 2>/dev/null || true
 echo "OK: sshd do mercurio so aceita $PQ_KEX, host key ed25519."
+
+echo "==> memoria (zram + earlyoom)"
+export DEBIAN_FRONTEND=noninteractive
+if ! dpkg -s systemd-zram-generator earlyoom >/dev/null 2>&1; then
+  apt-get -o DPkg::Lock::Timeout=300 update -q
+  apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends systemd-zram-generator earlyoom
+fi
+printf '%s\n' '[zram0]' 'zram-size = ram / 2' 'compression-algorithm = zstd' 'swap-priority = 100' \
+  > /etc/systemd/zram-generator.conf
+# Com zram, swap e barato: swappiness alta e sem readahead de pagina.
+printf '%s\n' 'vm.swappiness = 100' 'vm.page-cluster = 0' > /etc/sysctl.d/90-zram.conf
+sysctl -q --system
+# Mata quando sobrar menos de 8% de RAM E menos de 15% de swap. Sem --avoid
+# para `(sd-pam)` (3 MiB, nao libera nada) e `hermes` (comm do gateway), o
+# dry-run do earlyoom 1.7 no mercurio escolhia os dois antes do ffmpeg do render.
+printf '%s\n' "EARLYOOM_ARGS=\"-r 3600 -m 8 -s 15 --avoid '^(sshd|systemd|systemd-journal|systemd-logind|dbus-daemon|[(]sd-pam[)]|hermes)\$' --prefer '^(ffmpeg|chrome|chromium)\$'\"" \
+  > /etc/default/earlyoom
+systemctl daemon-reload
+systemctl start systemd-zram-setup@zram0.service
+systemctl enable --quiet earlyoom
+systemctl restart earlyoom
+swapon --show=NAME --noheadings | grep -qx /dev/zram0 || { echo "ERROR: zram0 nao virou swap."; exit 1; }
+systemctl is-active --quiet earlyoom || { echo "ERROR: earlyoom nao esta ativo."; exit 1; }
+echo "  zram0 de $(swapon --show=SIZE --noheadings /dev/zram0) e earlyoom ativos."
