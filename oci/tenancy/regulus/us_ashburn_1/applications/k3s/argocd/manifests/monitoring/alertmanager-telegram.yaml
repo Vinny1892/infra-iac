@@ -1,0 +1,61 @@
+# Entrega dos alertas do cluster no Telegram do Vinicius, direto do
+# Alertmanager, com bot DEDICADO (nao o bot do Leo/Hermes): revogar o acesso do
+# cluster nao pode derrubar o canal dos agentes, e vice-versa.
+#
+# Credencial: item "Alertmanager Telegram Bot" no vault Lab-IAC, campo
+# "credential" = token do BotFather. Vem pelo ESO como todo segredo do
+# cluster; nada de token no git.
+#
+# A rota pega warning e critical; Watchdog/InfoInhibitor ficam no blackhole
+# da config base (values/victoria-metrics.yaml). Enquanto este arquivo nao
+# existia, a entrega era feita pela ponte do Atlas no mercurio
+# (cron k3s-alert-bridge-telegram), que continua como dead man's switch.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: alertmanager-telegram
+  namespace: monitoring
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: onepassword
+    kind: ClusterSecretStore
+  target:
+    name: alertmanager-telegram
+    creationPolicy: Owner
+  data:
+    - secretKey: bot_token
+      remoteRef:
+        key: Alertmanager Telegram Bot/credential
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlertmanagerConfig
+metadata:
+  name: telegram-vinicius
+  namespace: monitoring
+spec:
+  route:
+    receiver: telegram-vinicius
+    group_by: [alertname, namespace]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h
+    matchers:
+      - severity=~"warning|critical"
+      - alertname!~"Watchdog|InfoInhibitor"
+  receivers:
+    - name: telegram-vinicius
+      telegram_configs:
+        - chat_id: 802586621
+          bot_token:
+            name: alertmanager-telegram
+            key: bot_token
+          send_resolved: true
+          parse_mode: HTML
+          message: |-
+            {{ if eq .Status "firing" }}🚨{{ else }}✅{{ end }} <b>k3s {{ .Status | toUpper }}</b> ({{ len .Alerts }})
+            {{ range .Alerts }}
+            <b>{{ .Labels.alertname }}</b> [{{ .Labels.severity }}]
+            {{ .Annotations.summary }}
+            {{ if .Annotations.description }}{{ .Annotations.description }}{{ end }}
+            {{ end }}
