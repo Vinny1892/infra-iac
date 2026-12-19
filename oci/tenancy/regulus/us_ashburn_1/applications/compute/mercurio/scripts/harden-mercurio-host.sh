@@ -13,7 +13,8 @@
 # Faz quatro coisas, todas idempotentes:
 #   1. sshd so com KEX pos-quantico (sntrup761x25519) e host key ed25519 — o
 #      mesmo drop-in que o `deploy.sh ssh-crypto` poe na regulus e na danebola;
-#   2. religa unattended-upgrades e os timers apt-daily, que o user_data desliga
+#   2. religa unattended-upgrades e os timers apt-daily (sem o needrestart
+#      reiniciar o Hermes), que o user_data desliga
 #      no primeiro boot (corrida do lock do apt) e nunca devolvia (achado M8c);
 #   3. remove pins obsoletos de *.vinny.dev.br no /etc/hosts. O de
 #      grafana-mcp apontava para um IP privado antigo da regulus e deixava o MCP
@@ -63,6 +64,14 @@ printf '%s\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 03:30:00' 'RandomizedDel
   > /etc/systemd/system/apt-daily.timer.d/50-window.conf
 printf '%s\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 06:30:00' 'RandomizedDelaySec=10m' 'Persistent=false' \
   > /etc/systemd/system/apt-daily-upgrade.timer.d/50-window.conf
+# O needrestart do 24.04 reinicia sozinho, depois de cada lib atualizada, os
+# servicos que a usam. Em 19/12/2026, no catch-up de ~190 pacotes, isso
+# derrubou o gateway do Hermes 4 vezes em 15 min, matando os turnos em curso.
+# Os servicos do Hermes so entram na lista; quem os reinicia e o operador.
+mkdir -p /etc/needrestart/conf.d
+printf '%s\n' '# harden-mercurio-host.sh: nao reiniciar o Hermes sozinho' \
+  '$nrconf{override_rc}{qr(^hermes-)} = 0;' > /etc/needrestart/conf.d/50-mercurio-hermes.conf
+perl -c /etc/needrestart/conf.d/50-mercurio-hermes.conf >/dev/null 2>&1 || { echo "ERROR: conf do needrestart invalida."; exit 1; }
 systemctl daemon-reload
 systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
 for unit in unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer; do
