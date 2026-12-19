@@ -1,0 +1,11 @@
+# A UI exige HTTPS (cookie Secure). A rota HTTP existe so para devolver
+# redirect permanente, seguindo o padrao da Fortuna e do Oraculo.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-https
+  namespace: render
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true

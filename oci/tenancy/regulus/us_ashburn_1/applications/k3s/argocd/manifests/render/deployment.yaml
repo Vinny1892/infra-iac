@@ -1,0 +1,137 @@
+# Contrato de execucao: docs/DEPLOY.md do Vinny1892/render-worker.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: render-server
+  namespace: render
+  labels:
+    app: render-server
+spec:
+  replicas: 1
+  strategy:
+    # SQLite (WAL) e sessoes da UI vivem num so processo e o PVC e RWO: nunca
+    # dois pods ao mesmo tempo durante rollout.
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: render-server
+  template:
+    metadata:
+      labels:
+        app: render-server
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # O pacote nasce privado no ghcr (repo privado); ver external-secret.yaml.
+      imagePullSecrets:
+        - name: ghcr-render
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: render-server
+          # PLACEHOLDER controlado: o Atlas troca pelo digest multi-arch da 0.1.0
+          # publicado pelo release (t_bf948aa8) antes do merge. Enquanto for
+          # zero, o sync automatico do Application fica desligado.
+          image: ghcr.io/vinny1892/render-server:0.1.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          args:
+            - serve
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: RENDER_LISTEN
+              value: 0.0.0.0:8080
+            - name: RENDER_DATA_DIR
+              value: /data
+            - name: RENDER_PUBLIC_URL
+              value: https://render.vinny.dev.br
+            - name: RENDER_RETENTION_DAYS
+              value: "3"
+            - name: RENDER_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: render-server
+                  key: RENDER_ADMIN_PASSWORD
+            - name: RENDER_LEO_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: render-server
+                  key: RENDER_LEO_TOKEN
+            - name: RENDER_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: render-server
+                  key: RENDER_SESSION_SECRET
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            # Referencia do DEPLOY.md: o upload vai em streaming para o disco,
+            # mas o submit_job do MCP segura ate ~200 MiB em memoria.
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            # Temporarios do SQLite (VACUUM INTO do snapshot diario).
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: render-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: render-server
+  namespace: render
+  labels:
+    app: render-server
+spec:
+  type: ClusterIP
+  selector:
+    app: render-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
