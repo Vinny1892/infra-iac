@@ -147,7 +147,7 @@ Todo o state (OCI, AWS, GCP) fica no OCI Object Storage, com backend `oci` nativ
 - Namespace via `scripts/oci-objectstorage-namespace.sh` (ou `OCI_OBJECTSTORAGE_NAMESPACE`), nunca no git.
 - State keys geradas pelo caminho do diretório (`path_relative_to_include()`), iguais às do S3. Algumas units sobrescrevem a key para manter paths legados.
 - O Leo não tem `OBJECT_VERSION_DELETE`.
-- Nota histórica: até 14/12/2026 o state ficava no S3 `infra-terraform-state-seila` + DynamoDB `infra-terraform-lock-table`, congelados como rollback até o card D. O rollback está em `oci/README.md`, seção "State do Terraform".
+- Nota histórica: até 14/12/2026 o state ficava no S3 `infra-terraform-state-seila` + DynamoDB `infra-terraform-lock-table`. Os recursos AWS antigos estão congelados de **20/12/2026 00:00 UTC a 19/01/2027 00:00 UTC**, sem escritores, apenas como fallback; o rollback está em `oci/README.md`, seção "State do Terraform".
 
 ### Special Cases
 
@@ -224,11 +224,7 @@ git. Nada de script. O `remoteRef.key` usa `<item>/[section/]<campo>`.
 
 - **O ClusterSecretStore só atende os namespaces listados.** `spec.conditions[].namespaces` limita quem pode usar o store, porque o token lê o Lab-IAC inteiro. Um namespace novo com ExternalSecret precisa entrar nessa lista no mesmo PR; senão o ExternalSecret fica em `SecretSyncedError` ("denied by spec.condition"). O teste unitário `TestOCIClusterSecretStoreLimitedToConsumerNamespaces` exige que as duas listas sejam iguais. Cofres/tokens separados por namespace foram recusados (2026-12-09).
 
-**O que NÃO migra para o ESO:** a credencial S3 do Longhorn
-(`Lab-IAC/Longhorn AWS S3 Backup`) continua no `bootstrap-longhorn-backup.sh`,
-porque `restore_minecraft_data` precisa dela **antes** de `deploy_root_app`
-instalar o ESO. Migrar quebraria o restore num cluster recriado. O bootstrap
-existe hoje só por causa dela.
+**S3 legado congelado:** o item `Lab-IAC/[OBSOLETO] Longhorn AWS S3 Backup` e os objetos dos recursos antigos permanecem somente como fallback durante a janela de **20/12/2026 00:00 UTC a 19/01/2027 00:00 UTC**, com zero escritores. A exclusão após a janela é opcional e segue `scripts/aws-s3-decommission.sh`. Os buckets `postgres-backup-seila` (~5 GB) e `meu-bucket-de-backup` ficam fora desse escopo e não podem ser alterados sem decisão explícita do Vinícius.
 
 **Ao apontar `existingSecret` para um chart que gerava a senha** (caso do
 Grafana), guarde no cofre a senha **que o banco já conhece**, não uma nova — o
