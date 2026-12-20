@@ -292,4 +292,25 @@ func TestAIMemoryLivenessUsesHTTPHealthz(t *testing.T) {
 	httpGet := probe["httpGet"].(map[string]any)
 	assert.Equal(t, "/healthz", httpGet["path"])
 	assert.Equal(t, "http", httpGet["port"])
+
+	// The kubelet sends Host: <podIP>:<port>, rejected (403) by the
+	// AI_MEMORY_ALLOWED_HOSTS allowlist; the probe must pin an allowed Host.
+	headers, ok := httpGet["httpHeaders"].([]any)
+	require.True(t, ok, "liveness httpGet must set httpHeaders with an allowed Host")
+	host := ""
+	for _, h := range headers {
+		hm := h.(map[string]any)
+		if hm["name"] == "Host" {
+			host, _ = hm["value"].(string)
+		}
+	}
+	require.NotEmpty(t, host, "liveness httpGet must set a Host header")
+	var allowed string
+	for _, e := range containers[0].(map[string]any)["env"].([]any) {
+		em := e.(map[string]any)
+		if em["name"] == "AI_MEMORY_ALLOWED_HOSTS" {
+			allowed, _ = em["value"].(string)
+		}
+	}
+	assert.Contains(t, strings.Split(allowed, ","), host)
 }

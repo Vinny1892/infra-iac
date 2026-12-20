@@ -121,9 +121,14 @@ spec:
             # reiniciou um servidor que ainda respondia. Liveness deve medir
             # apenas se o processo HTTP esta vivo; checks profundos ficam no
             # monitoramento externo.
+            # O kubelet envia `Host: <podIP>:<porta>`, que o allowlist
+            # AI_MEMORY_ALLOWED_HOSTS rejeita com 403; fixe um host permitido.
             httpGet:
               path: /healthz
               port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
             periodSeconds: 60
             timeoutSeconds: 10
       volumes:
