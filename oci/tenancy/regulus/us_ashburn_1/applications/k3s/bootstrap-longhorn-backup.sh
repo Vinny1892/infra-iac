@@ -44,9 +44,8 @@ chmod 600 "$TMP_DIR"/*
 
 "${KUBECTL[@]}" get namespace minecraft >/dev/null 2>&1 || "${KUBECTL[@]}" create namespace minecraft
 
-# Nome novo (longhorn-oci-backup), nao o antigo longhorn-aws-backup: o Secret
-# antigo, com a chave AWS, fica intocado no cluster ate o desligamento do S3,
-# para que reverter o BackupTarget para o S3 seja so reverter o PR.
+# O bootstrap cria somente a credencial OCI. A credencial AWS legada foi
+# retirada do cluster depois do gate de sete dias da migracao.
 "${KUBECTL[@]}" -n longhorn-system create secret generic longhorn-oci-backup \
   --from-file=AWS_ACCESS_KEY_ID="$TMP_DIR/AWS_ACCESS_KEY_ID" \
   --from-file=AWS_SECRET_ACCESS_KEY="$TMP_DIR/AWS_SECRET_ACCESS_KEY" \

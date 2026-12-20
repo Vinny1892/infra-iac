@@ -55,8 +55,7 @@ func TestLonghornBackupTargetPointsToOCI(t *testing.T) {
 	spec := docs[0]["spec"].(map[string]any)
 
 	assert.Equal(t, "s3://lab-longhorn-backup@us-ashburn-1/", spec["backupTargetURL"])
-	assert.Equal(t, "longhorn-oci-backup", spec["credentialSecret"],
-		"Secret novo; o longhorn-aws-backup fica so para rollback ate o desligamento do S3")
+	assert.Equal(t, "longhorn-oci-backup", spec["credentialSecret"])
 
 	// pollInterval agora e 0s (sem timer em memoria) e a cadencia de 6h vem do
 	// CronJob: ver longhorn_backuptarget_sync_test.go.
