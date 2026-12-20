@@ -259,8 +259,8 @@ func TestAIMemoryBackupWritersUseNewPVC(t *testing.T) {
 	assert.Contains(t, string(raw), "tail -n +8", "7 tars locais: P2 (7->2) foi vetado")
 }
 
-// O servidor gera o tar do backup. Na danebola (1 vCPU) o backup estoura a
-// liveness e o kubelet mata o servidor no meio; o pod tem de preferir a regulus.
+// O servidor gera o tar do backup. Na danebola (1 vCPU) esse trabalho disputa
+// CPU com o K3s; o pod tem de preferir a regulus.
 func TestAIMemoryServerPrefersControlPlaneNode(t *testing.T) {
 	t.Parallel()
 	docs := decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "ai-memory", "deployment.yaml"))
@@ -275,4 +275,21 @@ func TestAIMemoryServerPrefersControlPlaneNode(t *testing.T) {
 	expr := prefs[0].(map[string]any)["preference"].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)
 	assert.Equal(t, "node-role.kubernetes.io/control-plane", expr["key"])
 	assert.Equal(t, []any{"true"}, expr["values"])
+}
+
+// Liveness nao pode executar `ai-memory status`: esse comando consulta o store
+// e pode exceder o timeout durante consolidacao ou backup, matando um servidor
+// que ainda responde HTTP. O endpoint raso /healthz e a fonte correta.
+func TestAIMemoryLivenessUsesHTTPHealthz(t *testing.T) {
+	t.Parallel()
+	docs := decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "ai-memory", "deployment.yaml"))
+	require.Len(t, docs, 1)
+	podSpec := docs[0]["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	containers := podSpec["containers"].([]any)
+	require.Len(t, containers, 1)
+	probe := containers[0].(map[string]any)["livenessProbe"].(map[string]any)
+	assert.NotContains(t, probe, "exec")
+	httpGet := probe["httpGet"].(map[string]any)
+	assert.Equal(t, "/healthz", httpGet["path"])
+	assert.Equal(t, "http", httpGet["port"])
 }

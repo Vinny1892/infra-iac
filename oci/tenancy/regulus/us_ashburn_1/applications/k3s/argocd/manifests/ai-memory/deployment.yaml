@@ -20,9 +20,8 @@ spec:
         ai-memory.vinny.dev.br/config-revision: "2026-12-11-new-projects-restricted"
     spec:
       # Preferir a vm-regulus (2 vCPU). O tar diario e gerado pelo servidor e
-      # usa CPU; na danebola (1 vCPU, ~90% ocupada) o backup passa de 3 min, o
-      # `ai-memory status` da liveness estoura e o kubelet mata o servidor no
-      # meio do backup (visto em 15/12 e nos jobs falhos de 06-08/12). Preferido,
+      # usa CPU; na danebola (1 vCPU, ~90% ocupada) o backup passa de 3 min.
+      # Preferido,
       # nao obrigatorio: sem a regulus o pod ainda sobe na danebola.
       affinity:
         nodeAffinity:
@@ -117,10 +116,14 @@ spec:
               port: http
             periodSeconds: 10
           livenessProbe:
-            exec:
-              command:
-                - ai-memory
-                - status
+            # `ai-memory status` consulta o store e pode bloquear durante
+            # consolidacao/backup. Em 20/12/2026 isso excedeu 10 s e o kubelet
+            # reiniciou um servidor que ainda respondia. Liveness deve medir
+            # apenas se o processo HTTP esta vivo; checks profundos ficam no
+            # monitoramento externo.
+            httpGet:
+              path: /healthz
+              port: http
             periodSeconds: 60
             timeoutSeconds: 10
       volumes:
