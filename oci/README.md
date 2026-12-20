@@ -179,8 +179,10 @@ com lock na tabela DynamoDB `infra-terraform-lock-table` (nota histórica). A
 migração foi uma cópia crua de todos os objetos correntes para `lab-tfstate`,
 com as mesmas keys e sha256 conferido (inclusive states órfãos sem unit),
 seguida de `terragrunt init -reconfigure`, `state pull` com o mesmo sha256 e
-`plan` idêntico ao de antes em cada unit. O S3 e a tabela ficam **congelados e
-intocados** como cópia de rollback até o card de desligamento da AWS.
+`plan` idêntico ao de antes em cada unit. O S3, o bucket
+`backup-longhorn-k3s` e a tabela ficaram **congelados, sem escritores, desde
+20/12/2026** como fallback por 30 dias. A limpeza final fica liberada em
+19/01/2027 00:00 UTC por `scripts/aws-s3-decommission.sh`.
 
 Rollback:
 

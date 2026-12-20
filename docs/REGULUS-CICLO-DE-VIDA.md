@@ -491,9 +491,9 @@ Secret `longhorn-oci-backup`; nunca cria usuário nem chave.
   bloco é imutável; trocar exige PVC/BV novos. O PVC antigo `ai-memory-backups`
   (2 MiB) ficou congelado no grupo inerte `ai-memory-frozen`, sem backup nem
   GC, até o card destrutivo t_dbb51f73 (t_003d1b37).
-- O Secret antigo `longhorn-aws-backup` (chave AWS) continua no cluster até o
-  desligamento do S3 (`t_0ebc3c63`), só para rollback: reverter o PR do
-  `BackupTarget` volta para o S3 sem chave nova.
+- A credencial AWS legada saiu do cluster em 20/12/2026, depois de sete dias de
+  backups OCI concluídos. Os buckets AWS ficaram congelados, sem escritores,
+  por 30 dias; voltar ao S3 exigiria reinjetar uma credencial deliberadamente.
 
 ### Armadilhas encontradas ao adotar
 
