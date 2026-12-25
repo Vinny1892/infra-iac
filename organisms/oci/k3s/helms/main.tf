@@ -21,6 +21,36 @@ resource "helm_release" "metallb" {
       frrk8s = {
         enabled = false
       }
+      # Contencao A1 da danebola (t_45884c76): controller prefere a regulus
+      # (nunca required) e pede requests sem limites. Reduz o blast radius,
+      # nao devolve CPU a danebola. Em par com argocd/values/metallb.yaml;
+      # TestMetalLBSeedControllerMatchesArgoValues.
+      controller = {
+        affinity = {
+          nodeAffinity = {
+            preferredDuringSchedulingIgnoredDuringExecution = [
+              {
+                weight = 100
+                preference = {
+                  matchExpressions = [
+                    {
+                      key      = "node-role.kubernetes.io/control-plane"
+                      operator = "In"
+                      values   = ["true"]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+        resources = {
+          requests = {
+            cpu    = "10m"
+            memory = "64Mi"
+          }
+        }
+      }
       speaker = {
         tolerations = [
           {
