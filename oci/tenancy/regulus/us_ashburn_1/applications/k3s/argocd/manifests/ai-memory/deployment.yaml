@@ -100,12 +100,19 @@ spec:
             capabilities:
               drop:
                 - ALL
+          # O limite de memoria do cgroup tambem limita o page cache do SQLite.
+          # Com 512Mi (anon ~350Mi + memory.sqlite ~450Mi) o banco nao cabia no
+          # cache: o servidor relia o volume a ~40 MB/s, metade vinda da replica
+          # Longhorn da danebola pelo flannel-wg. A cripto do WireGuard saturava
+          # a danebola (1 OCPU, load 40) e derrubava probes de outros pods
+          # (cnpg, longhorn-csi-plugin). Incidente t_c7548f96, 25/12/2026.
+          # Ao crescer o banco, mantenha limite >= anon + tamanho do sqlite.
           resources:
             requests:
               cpu: 50m
-              memory: 128Mi
-            limits:
               memory: 512Mi
+            limits:
+              memory: 1536Mi
           startupProbe:
             tcpSocket:
               port: http
