@@ -17,6 +17,26 @@ spec:
     targetRevision: 0.30.0
     helm:
       releaseName: cnpg
+      # Contencao A1 da danebola (t_45884c76, parecer t_8e8ab9e5): o manager
+      # reiniciou 35 vezes em 7 dias na danebola (1 OCPU, steal ate 38%).
+      # PREFERE a vm-regulus (nunca required: com ela fora, sobe na danebola)
+      # e pede CPU shares sem limite de CPU (limite = throttle). Reduz o blast
+      # radius; NAO devolve CPU a danebola. Inline porque o AppProject oci-cnpg
+      # so aceita o repo do chart. TestDanebolaA1* renderiza e trava.
+      valuesObject:
+        affinity:
+          nodeAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                preference:
+                  matchExpressions:
+                    - key: node-role.kubernetes.io/control-plane
+                      operator: In
+                      values: ["true"]
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
   destination:
     server: https://kubernetes.default.svc
     namespace: cnpg-system
