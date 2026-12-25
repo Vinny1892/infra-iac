@@ -187,4 +187,32 @@ mer_enable=$(grep -n '^systemctl enable --now unattended-upgrades' "$MERCURIO" |
 grep -q -F 'systemctl is-enabled --quiet "$unit"' "$MERCURIO" || \
   fail "mercurio nao verifica is-enabled das atualizacoes automaticas"
 
+# needrestart: os servicos do Hermes nao reiniciam sozinhos no catch-up do apt.
+grep -q -F '$nrconf{override_rc}{qr(^hermes-)} = 0;' "$MERCURIO" || \
+  fail "mercurio deixa o needrestart reiniciar o Hermes"
+mer_nr=$(grep -n '50-mercurio-hermes.conf$' "$MERCURIO" | head -1 | cut -d: -f1)
+[ -n "$mer_nr" ] && [ "$mer_nr" -lt "$mer_enable" ] || \
+  fail "mercurio religa o unattended-upgrades antes de configurar o needrestart"
+
+# Memoria: zram + earlyoom, depois do sshd (falha do apt nao pode impedir o sshd).
+grep -q "'zram-size = ram / 2'" "$MERCURIO" || fail "mercurio sem zram"
+grep -q 'swapon --show=NAME --noheadings | grep -qx /dev/zram0' "$MERCURIO" || fail "mercurio nao valida o zram0"
+mer_sshd_ok=$(grep -n '^echo "OK: sshd do mercurio' "$MERCURIO" | cut -d: -f1)
+mer_mem=$(grep -n '==> memoria' "$MERCURIO" | cut -d: -f1)
+[ -n "$mer_mem" ] && [ "$mer_sshd_ok" -lt "$mer_mem" ] || fail "bloco de memoria do mercurio roda antes do sshd"
+
+# earlyoom: a vitima tem de ser o job pesado, nunca o gateway nem o (sd-pam).
+eo_line=$(grep 'EARLYOOM_ARGS=' "$MERCURIO")
+eo_avoid=$(printf '%s' "$eo_line" | sed -E "s/.*--avoid '([^']*)'.*/\1/; s/\\\\\\\$/\$/")
+eo_prefer=$(printf '%s' "$eo_line" | sed -E "s/.*--prefer '([^']*)'.*/\1/; s/\\\\\\\$/\$/")
+[ "$eo_avoid" != "$eo_line" ] && [ "$eo_prefer" != "$eo_line" ] || fail "earlyoom sem --avoid ou --prefer"
+for name in sshd systemd hermes '(sd-pam)' dbus-daemon; do
+  printf '%s\n' "$name" | grep -qE "$eo_avoid" || fail "earlyoom pode matar $name"
+done
+for name in python3 ffmpeg node uv; do
+  printf '%s\n' "$name" | grep -qE "$eo_avoid" && fail "earlyoom nunca mataria $name"
+done
+printf '%s\n' ffmpeg | grep -qE "$eo_prefer" || fail "earlyoom nao prefere o ffmpeg"
+printf '%s\n' hermes | grep -qE "$eo_prefer" && fail "earlyoom prefere o gateway"
+
 echo "PASS: hardening estatico do bootstrap OCI"
