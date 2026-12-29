@@ -36,10 +36,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: render-server
-          # PLACEHOLDER controlado: o Atlas troca pelo digest multi-arch da 0.1.0
-          # publicado pelo release (t_bf948aa8) antes do merge. Enquanto for
-          # zero, o sync automatico do Application fica desligado.
-          image: ghcr.io/vinny1892/render-server:0.1.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          # Index multi-arch (amd64+arm64) do release v0.1.0 (t_bf948aa8).
+          image: ghcr.io/vinny1892/render-server:0.1.0@sha256:304ab2c065b8271b673767f7809c9411c04c22678d99f8e5950d6997246b201d
           args:
             - serve
           ports:

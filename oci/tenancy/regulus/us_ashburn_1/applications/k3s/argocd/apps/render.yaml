@@ -20,9 +20,6 @@ spec:
     namespace: render
   syncPolicy:
     automated:
-      # Fail-closed enquanto o digest da 0.1.0 ainda e placeholder. O Atlas
-      # troca o digest e habilita o sync no mesmo commit antes do merge.
-      enabled: false
       prune: true
       selfHeal: true
     managedNamespaceMetadata:
