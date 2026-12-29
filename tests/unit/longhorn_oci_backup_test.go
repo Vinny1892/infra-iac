@@ -205,7 +205,7 @@ func TestAIMemoryBackupStorageClassUses16MiBBlocks(t *testing.T) {
 	assert.NotEqual(t, "true", annotations["storageclass.kubernetes.io/is-default-class"], "nao pode virar default")
 }
 
-func TestAIMemoryBackupPVCMigratedTo16MiBAndOldOneFrozen(t *testing.T) {
+func TestAIMemoryBackupPVCMigratedTo16MiBAndOldOneRemoved(t *testing.T) {
 	t.Parallel()
 	pvcs := aiMemoryPVCs(t)
 
@@ -220,19 +220,14 @@ func TestAIMemoryBackupPVCMigratedTo16MiBAndOldOneFrozen(t *testing.T) {
 	assert.Equal(t, "enabled", labels[aiMemoryBackupGroup])
 	assert.Contains(t, meta["annotations"].(map[string]any)["argocd.argoproj.io/sync-options"], "Prune=false")
 
-	// O antigo continua no git (nao e apagado: card destrutivo separado), mas
-	// fora de qualquer grupo com job. O grupo inerte impede o Longhorn de
-	// coloca-lo no `default` quando o label do ai-memory-backup sai.
-	old := pvcs[aiMemoryFrozenPVC]
-	require.NotNil(t, old, "PVC antigo fica ate o card destrutivo (t_dbb51f73)")
-	oldMeta := old["metadata"].(map[string]any)
-	oldLabels := oldMeta["labels"].(map[string]any)
-	assert.Equal(t, "enabled", oldLabels[longhornLabelSource])
-	assert.Equal(t, "enabled", oldLabels[aiMemoryFrozenGroup])
-	assert.NotContains(t, oldLabels, aiMemoryBackupGroup, "volume antigo nao pode ter backup nem GC")
-	assert.NotContains(t, oldLabels, longhornDefaultGroup)
-	assert.Contains(t, oldMeta["annotations"].(map[string]any)["argocd.argoproj.io/sync-options"], "Prune=false")
-	assert.Equal(t, "longhorn", old["spec"].(map[string]any)["storageClassName"], "SC de PVC e imutavel")
+	// O antigo (2 MiB, congelado) foi apagado em t_dbb51f73 com volume e BV.
+	// Voltar com ele recriaria um PVC vazio de 10Gi sem utilidade.
+	assert.NotContains(t, pvcs, aiMemoryFrozenPVC, "PVC antigo removido em t_dbb51f73")
+	for name, pvc := range pvcs {
+		labels, _ := pvc["metadata"].(map[string]any)["labels"].(map[string]any)
+		assert.NotContains(t, labels, aiMemoryFrozenGroup, "grupo inerte morreu com o PVC antigo: %s", name)
+		assert.NotContains(t, labels, longhornDefaultGroup, name)
+	}
 
 	// Nenhum RecurringJob pode morar no grupo inerte.
 	for _, doc := range decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "longhorn-backup-config", "recurring-jobs-ai-memory.yaml")) {
