@@ -64,12 +64,6 @@ ports:
     hostPort: 443
     forwardedHeaders:
       trustedIPs: *cloudflareTrustedIPs
-  minecraft:
-    port: 25565
-    expose:
-      default: true
-    hostPort: 25565
-    protocol: TCP
   teamspeak-voice:
     port: 9987
     expose:

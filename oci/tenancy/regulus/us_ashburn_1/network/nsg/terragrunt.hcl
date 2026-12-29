@@ -55,9 +55,10 @@ terraform {
 # - regulus-public -> vm-regulus. 80/443 SO das faixas da Cloudflare: os hosts
 #   HTTP do k3s sao proxied, e um origin aberto ao mundo deixava contornar a
 #   Cloudflare (WAF, cache) e forjar X-Forwarded-For contra o rate limit.
-#   Minecraft, TeamSpeak e o honeypot da 22 seguem DNS-only/abertos: protocolo
+#   TeamSpeak e o honeypot da 22 seguem DNS-only/abertos: protocolo
 #   nao-HTTP nao passa pelo proxy da Cloudflare. Excecao aprovada pelo dono em
-#   2026-12-09 (card t_2eae7fd8).
+#   2026-12-09 (card t_2eae7fd8). A 25565 (Minecraft) fechou com o
+#   descomissionamento de 29/12/2026 (t_2dd743dc).
 # - mercurio-public -> mercurio. 80/443 do mundo: mercurio.vinny.dev.br e
 #   DNS-only, servido pelo nginx da propria VM, com certificado renovado por
 #   HTTP-01 na 80. Mudar isso exige trocar DNS, fora do escopo aprovado.
@@ -75,8 +76,6 @@ inputs = {
         [for cidr in local.cloudflare_ipv4 : { source = cidr, protocol = "6", port = 80, description = "HTTP via Cloudflare" }],
         [for cidr in local.cloudflare_ipv4 : { source = cidr, protocol = "6", port = 443, description = "HTTPS via Cloudflare" }],
         [
-          # Minecraft Java. O RCON (25575) continua exclusivamente interno no K3s.
-          { source = "0.0.0.0/0", protocol = "6", port = 25565, description = "Minecraft Java (DNS-only)" },
           # TeamSpeak 6. Web/SSH Query continuam exclusivamente internos.
           { source = "0.0.0.0/0", protocol = "17", port = 9987, description = "TeamSpeak 6 - voz (DNS-only)" },
           { source = "0.0.0.0/0", protocol = "6", port = 30033, description = "TeamSpeak 6 - transferencia de arquivo (DNS-only)" },

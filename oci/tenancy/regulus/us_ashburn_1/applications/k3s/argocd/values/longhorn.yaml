@@ -6,7 +6,8 @@
 # um pod pode ser reagendado no outro no e ainda achar o volume local.
 #
 # Custo: cada volume ocupa espaco nos DOIS discos de 100 GB. Os PVCs de duas
-# replicas reservam 84 GiB em cada no; o Minecraft adiciona 15 GiB em um no.
+# replicas reservam 84 GiB em cada no. (O Minecraft somava 15 GiB na danebola
+# ate o descomissionamento de 29/12/2026.)
 # O consumo fisico observado em 20/11/2026 era de ~40 GiB por no. Para manter
 # os discos em 100 GB sem sacrificar as duas replicas, usamos reserva de 10% e
 # 120% de thin provisioning. O limite fisico minimo continua em 10% livre.

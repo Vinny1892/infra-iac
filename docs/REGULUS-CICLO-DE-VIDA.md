@@ -130,6 +130,9 @@ dedicado de 100 GB em vez do disco de boot
 ## Invariantes do sistema
 
 1. **O mundo do Minecraft nunca é apagado sem backup remoto confirmado.**
+   _Histórico: o Minecraft foi descomissionado em 29/12/2026 (ver
+   [Minecraft descomissionado](#minecraft-descomissionado-29122026)); o
+   `pre-destroy` e o `deploy.sh` não fazem mais backup/restore dele._
    O `pre-destroy` cria um Job, espera `condition=complete` e aborta o destroy
    inteiro se ele falhar
    (`oci/tenancy/regulus/us_ashburn_1/applications/k3s/pre-destroy.sh:16-36`).
@@ -518,6 +521,41 @@ pegou uma senha que o banco nunca teve, e exigiu
 conceito.
 
 ---
+
+## Minecraft descomissionado (29/12/2026)
+
+Autorizado pelo dono em 29/12/2026 (card `t_2dd743dc`). Saíram do cluster, por
+GitOps: Application `minecraft` (e todo o namespace: Deployment, Service,
+IngressRouteTCP, NetworkPolicies, ExternalSecret, CronJob de backup, RBAC e a
+VAP `minecraft-backup-longhorn-ownership`), PVC `minecraft-data` com o PV e o
+volume Longhorn (15 GiB, 1 réplica, na danebola), o entrypoint `:25565` do
+Traefik, a regra 25565/tcp do NSG `regulus-public` e o registro Cloudflare
+`minecraft`. O `restore_minecraft_data` do `deploy.sh` e o
+`backup_minecraft_world` do `pre-destroy.sh` foram removidos.
+
+**Ficou de propósito:** os backups do Minecraft no bucket `lab-longhorn-backup`
+(BackupVolume do `pvc-e8bcdcdc-…`, último `minecraft-20261229t111502z`, 27
+backups `Completed`). Apagá-los exige novo OK do dono. O label de node
+`workload=minecraft` da danebola também ficou (ver comentário em `join_agent`).
+
+### Rollback (procedimento M7)
+
+1. Reverter o PR do descomissionamento (`git revert`), por PR. **Antes do
+   merge**, garantir que a StorageClass `minecraft-data` aponte para o backup
+   OCI certo: parâmetros de StorageClass são imutáveis, e a SC que sobrou de
+   um deploy antigo pode apontar para um backup AWS legado. Se ela existir,
+   remova-a (é estado imperativo do `deploy.sh`, nunca foi do ArgoCD).
+2. Escrever o nome do backup em
+   `oci/tenancy/regulus/us_ashburn_1/applications/k3s/.ultimo-backup-minecraft`
+   (ex.: `minecraft-20261229t111502z`) e rodar o `restore_minecraft_data`
+   restaurado pelo revert (`deploy.sh helms-only`). Ele força o sync do
+   BackupTarget, recria a SC com `fromBackup` e o PVC, e espera
+   `restoreRequired=false`.
+   Alternativa sem `deploy.sh` (método do reteste OCI-E/M7, `t_73f3b001`):
+   Volume CR com `spec.fromBackup` + PV estático + PVC com `volumeName`.
+3. Mergear o revert: o ArgoCD recria o app sobre o PVC restaurado. Reaplicar
+   `network/nsg` e `k3s/dns` (terragrunt) para reabrir a 25565 e o DNS.
+4. Conferir o mundo (sha/tamanho do `level.dat`) antes de liberar acesso.
 
 ## Estado conhecido em aberto
 

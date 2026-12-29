@@ -149,7 +149,7 @@ prepare_known_host() {
 # e duas portas, o que um tunel simples para um unico IP:porta nao cobre. Pelo
 # IP publico, SSH e kubectl dariam timeout.
 # O IP publico continua existindo para o trafego de aplicacao (80/443,
-# Minecraft, TeamSpeak) e e lido direto do output onde e preciso (helms, dns).
+# TeamSpeak) e e lido direto do output onde e preciso (helms, dns).
 get_vm_ip() {
   terragrunt output -raw instance_private_ip 2>/dev/null
 }
@@ -201,8 +201,8 @@ provision_vm() {
   cd "$OCI_UNIT_DIR/network/reserved_ip"
   tg_init
   terragrunt apply --auto-approve
-  # As portas publicas da vm-regulus (80/443 so da Cloudflare, Minecraft,
-  # TeamSpeak, honeypot) vivem num NSG anexado so a VNIC dela; a security list
+  # As portas publicas da vm-regulus (80/443 so da Cloudflare, TeamSpeak,
+  # honeypot) vivem num NSG anexado so a VNIC dela; a security list
   # da subnet libera apenas a VCN. Sem o NSG a VM nasce sem ingress publico.
   cd "$OCI_UNIT_DIR/network/nsg"
   tg_init
@@ -247,10 +247,10 @@ get_danebola_ip() {
 # nunca entra em user_data (legivel em metadata de instancia) nem em state do
 # Terraform.
 #
-# --node-label workload=minecraft e o que prende o Minecraft aqui. Sem o label,
-# a colocacao dependeria apenas de o request de 7Gi nao caber na vm-regulus
-# (2/8) — aritmetica de scheduler que quebra em silencio no dia que alguem
-# mexer no request ou no tamanho da VM.
+# --node-label workload=minecraft prendia o Minecraft aqui. O Minecraft foi
+# descomissionado em 29/12/2026 (t_2dd743dc) e nenhum workload seleciona mais
+# o label; ele fica porque o k3s-node-upgrade.sh confere o ExecStart do agent e
+# mudar a flag exige reinstalar o agent. Retirar e um card proprio.
 join_agent() {
   local server_ip="$1" agent_ip="$2" version remote_script remote_script_b64
 
@@ -840,135 +840,8 @@ deploy_helms() {
 }
 
 bootstrap_backup_secrets() {
-  echo "==> Configurando credenciais minimas do Longhorn e RCON no 1Password/Kubernetes..."
+  echo "==> Configurando credenciais minimas do Longhorn no Kubernetes..."
   bash "$SCRIPT_DIR/bootstrap-longhorn-backup.sh"
-}
-
-restore_minecraft_data() {
-  local kubectl_cmd=(kubectl --kubeconfig "$KUBECONFIG_PATH")
-  local backup_target_manifest="$SCRIPT_DIR/argocd/manifests/longhorn-backup-config/backup-target.yaml"
-  local pvc_manifest="$SCRIPT_DIR/argocd/manifests/minecraft/pvc.yaml"
-
-  if "${kubectl_cmd[@]}" -n minecraft get pvc minecraft-data >/dev/null 2>&1; then
-    echo "==> PVC do Minecraft ja existe; restauracao nao e necessaria."
-    return 0
-  fi
-
-  echo "==> Sincronizando o catalogo remoto de backups do Longhorn..."
-  "${kubectl_cmd[@]}" apply -f "$backup_target_manifest"
-
-  local target_available="false"
-  for i in $(seq 1 60); do
-    target_available=$("${kubectl_cmd[@]}" -n longhorn-system get backuptarget default \
-      -o jsonpath='{.status.available}' 2>/dev/null || true)
-    if [ "$target_available" = "true" ]; then
-      break
-    fi
-    echo "  BackupTarget ainda indisponivel ($i/60); aguardando 10s..."
-    sleep 10
-  done
-  if [ "$target_available" != "true" ]; then
-    echo "ERROR: BackupTarget do Longhorn nao ficou disponivel; PVC nao sera criado vazio."
-    exit 1
-  fi
-
-  # Restaura o backup que o pre-destroy registrou, NAO "o mais recente".
-  #
-  # O catalogo do Longhorn e populado por uma sincronizacao assincrona a partir
-  # do backupstore (OCI), e num cluster recem-criado ele comeca vazio e vai enchendo. A versao
-  # anterior esperava aparecer QUALQUER backup do minecraft e pegava o mais novo
-  # da lista — que, no meio da sincronizacao, e o mais novo dos que ja chegaram,
-  # nao o mais novo que existe.
-  #
-  # Custou o mundo em 04/09/2026: backup final pronto as 18:19 UTC, catalogo o
-  # indexou as 19:15, restore rodou entre os dois e escolheu um backup de 02/09.
-  # O deploy imprimiu "Backup do Minecraft restaurado" e estava tecnicamente
-  # certo — restaurou, so que o errado.
-  #
-  # Esperar mais tempo nao resolveria: nao existe sinal de "a sincronizacao
-  # terminou", so de "ainda nao terminou". Esperar por um NOME especifico, sim:
-  # ou ele aparece, ou o deploy falha alto em vez de restaurar outra coisa.
-  local backup_record="$SCRIPT_DIR/.ultimo-backup-minecraft"
-  local wanted_backup=""
-  [ -f "$backup_record" ] && wanted_backup=$(tr -d '[:space:]' < "$backup_record")
-
-  if [ -z "$wanted_backup" ]; then
-    echo "ERROR: $backup_record nao existe ou esta vazio."
-    echo "  Esse arquivo e escrito pelo pre-destroy.sh com o nome do backup final."
-    echo "  Sem ele, restaurar significaria adivinhar — e foi adivinhando que o"
-    echo "  mundo voltou dois dias e meio em 04/09/2026. Deploy cancelado."
-    echo "  Para restaurar um backup especifico a mao, escreva o nome dele ali."
-    exit 1
-  fi
-
-  echo "==> Aguardando o backup $wanted_backup aparecer no catalogo..."
-  local backup_url=""
-  for i in $(seq 1 60); do
-    # O BackupTarget (OCI) faz poll a cada 6h para caber na franquia de
-    # requisicoes; sem pedir sync, o catalogo de um cluster recem-criado so
-    # chegaria no proximo timer. A cada minuto, pede de novo.
-    if [ $(( (i - 1) % 6 )) -eq 0 ]; then
-      "${kubectl_cmd[@]}" -n longhorn-system patch backuptarget default --type merge \
-        -p "{\"spec\":{\"syncRequestedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" >/dev/null
-    fi
-    backup_url=$("${kubectl_cmd[@]}" -n longhorn-system get backups.longhorn.io \
-      "$wanted_backup" -o jsonpath='{.status.url}' 2>/dev/null || true)
-    local state
-    state=$("${kubectl_cmd[@]}" -n longhorn-system get backups.longhorn.io \
-      "$wanted_backup" -o jsonpath='{.status.state}' 2>/dev/null || true)
-    if [ -n "$backup_url" ] && [ "$state" = "Completed" ]; then
-      break
-    fi
-    backup_url=""
-    echo "  ainda nao sincronizado (estado='${state:-ausente}') ($i/60); aguardando 10s..."
-    sleep 10
-  done
-  if [ -z "$backup_url" ]; then
-    echo "ERROR: o backup $wanted_backup nao apareceu Completed no catalogo em 10 min."
-    echo "  Recusando restaurar outro backup no lugar dele, e recusando criar"
-    echo "  volume vazio. Verifique o backupstore na OCI (lab-longhorn-backup) antes de prosseguir."
-    exit 1
-  fi
-  echo "  encontrado: $backup_url"
-
-  echo "==> Criando StorageClass de restauracao e PVC do Minecraft..."
-  jq -n --arg from_backup "$backup_url" '{
-    apiVersion: "storage.k8s.io/v1",
-    kind: "StorageClass",
-    metadata: {name: "minecraft-data"},
-    provisioner: "driver.longhorn.io",
-    allowVolumeExpansion: true,
-    reclaimPolicy: "Delete",
-    volumeBindingMode: "Immediate",
-    parameters: {
-      numberOfReplicas: "1",
-      staleReplicaTimeout: "30",
-      fromBackup: $from_backup,
-      fsType: "ext4"
-    }
-  }' | "${kubectl_cmd[@]}" apply -f -
-  "${kubectl_cmd[@]}" apply -f "$pvc_manifest"
-  "${kubectl_cmd[@]}" -n minecraft wait --for=jsonpath='{.status.phase}'=Bound \
-    pvc/minecraft-data --timeout=45m
-
-  local volume_name restore_required
-  volume_name=$("${kubectl_cmd[@]}" -n minecraft get pvc minecraft-data \
-    -o jsonpath='{.spec.volumeName}')
-  volume_name=$("${kubectl_cmd[@]}" get pv "$volume_name" \
-    -o jsonpath='{.spec.csi.volumeHandle}')
-  for i in $(seq 1 180); do
-    restore_required=$("${kubectl_cmd[@]}" -n longhorn-system get volume "$volume_name" \
-      -o jsonpath='{.status.restoreRequired}' 2>/dev/null || true)
-    if [ "$restore_required" = "false" ]; then
-      echo "Backup do Minecraft restaurado no volume $volume_name."
-      return 0
-    fi
-    echo "  Restauracao Longhorn em andamento ($i/180); aguardando 10s..."
-    sleep 10
-  done
-
-  echo "ERROR: restauracao do Minecraft nao terminou dentro de 30 minutos."
-  exit 1
 }
 
 deploy_root_app() {
@@ -1584,7 +1457,6 @@ case "$MODE" in
     fetch_kubeconfig "$VM_IP"
     deploy_helms
     bootstrap_backup_secrets
-    restore_minecraft_data
     # Obrigatoriamente antes do root app: o Cowrie sobe com hostPort 22 e
     # disputaria a porta com o sshd. Se o harden falhar, ele reverte para a 22 e
     # retorna erro — o set -e aborta aqui de proposito, deixando o cluster sem
@@ -1620,7 +1492,6 @@ case "$MODE" in
     preflight_check
     deploy_helms
     bootstrap_backup_secrets
-    restore_minecraft_data
     deploy_root_app
     ;;
   verify)

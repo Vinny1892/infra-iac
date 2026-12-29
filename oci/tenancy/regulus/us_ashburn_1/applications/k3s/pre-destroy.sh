@@ -14,123 +14,6 @@ KUBECTL="kubectl --kubeconfig $KUBECONFIG_PATH"
 # alcancaveis pela VCN (ver get_vm_ip no deploy.sh).
 VM_IP=$(cd "$OCI_UNIT_DIR/applications/compute/vm" && terragrunt output -raw instance_private_ip 2>/dev/null) || true
 
-backup_minecraft_world() {
-  # O destroy abaixo remove todos os PVCs. Para o mundo do Minecraft isso so e
-  # seguro depois que o Job fizer save-all via RCON e o Longhorn confirmar que
-  # a copia remota (OCI Object Storage) terminou. Falha fechada: nao perder mundo silenciosamente.
-  #
-  # Em deploy parcial o root app ainda pode nao ter criado o PVC. Nesse caso nao
-  # existe mundo montado neste cluster para salvar; o marcador local do ultimo
-  # backup remoto e preservado para a proxima restauracao.
-  if ! $KUBECTL -n minecraft get pvc minecraft-data >/dev/null 2>&1; then
-    echo "==> PVC minecraft-data nao encontrado; nenhum dado local a salvar."
-    return 0
-  fi
-
-  # Se uma tentativa anterior concluiu o backup mas o Job falhou depois (por
-  # exemplo, o proxy do Service escolheu um manager inacessivel e a chamada foi
-  # repetida manualmente), o operador pode informar o backup ja verificado. Nao
-  # e um bypass cego: estado e volume sao conferidos no Longhorn antes de pular.
-  if [ -n "${MINECRAFT_VERIFIED_BACKUP:-}" ]; then
-    local expected_volume verified_state verified_volume
-    expected_volume=$($KUBECTL -n minecraft get pvc minecraft-data -o jsonpath='{.spec.volumeName}')
-    verified_state=$($KUBECTL -n longhorn-system get "backup/$MINECRAFT_VERIFIED_BACKUP" -o jsonpath='{.status.state}')
-    verified_volume=$($KUBECTL -n longhorn-system get "backup/$MINECRAFT_VERIFIED_BACKUP" -o jsonpath='{.metadata.labels.backup-volume}')
-    if [ "$verified_state" != "Completed" ] || [ "$verified_volume" != "$expected_volume" ]; then
-      echo "ERROR: backup informado nao esta Completed ou pertence a outro volume."
-      exit 1
-    fi
-    echo "==> Backup remoto final ja verificado: $MINECRAFT_VERIFIED_BACKUP ($expected_volume)."
-    return 0
-  fi
-
-  if ! $KUBECTL get cronjob minecraft-longhorn-backup -n minecraft >/dev/null 2>&1; then
-    echo "==> Minecraft backup CronJob nao encontrado; pulando (app ainda nao instalado)."
-    return 0
-  fi
-
-  local job_name="minecraft-final-backup-$(date +%s)"
-  echo "==> Executando backup remoto final do Minecraft ($job_name)..."
-  $KUBECTL create job --from=cronjob/minecraft-longhorn-backup "$job_name" -n minecraft
-
-  # Espera pelas DUAS condicoes terminais, nao so pela de sucesso.
-  #
-  # `wait --for=condition=complete` sozinho nao retorna quando o Job vai a
-  # Failed: ele fica ate o timeout. Com 45m isso significa 45 minutos parado
-  # esperando algo que ja acabou mal — visto na pratica em 04/09/2026, quando o
-  # pod do Minecraft ficou Pending (nodeSelector sem node correspondente), o
-  # backup falhou em 2 minutos e o destroy seguiu preso.
-  #
-  # Dois `wait` em paralelo, e o primeiro a terminar decide. Sem `wait -n` do
-  # bash porque o que interessa e QUAL condicao bateu, nao qual PID saiu.
-  local complete_pid failed_pid outcome=""
-  $KUBECTL wait -n minecraft --for=condition=complete "job/$job_name" --timeout=45m >/dev/null 2>&1 &
-  complete_pid=$!
-  $KUBECTL wait -n minecraft --for=condition=failed "job/$job_name" --timeout=45m >/dev/null 2>&1 &
-  failed_pid=$!
-
-  while :; do
-    if ! kill -0 "$complete_pid" 2>/dev/null; then
-      wait "$complete_pid" && outcome="complete"
-      break
-    fi
-    if ! kill -0 "$failed_pid" 2>/dev/null; then
-      wait "$failed_pid" && outcome="failed"
-      break
-    fi
-    sleep 5
-  done
-  kill "$complete_pid" "$failed_pid" 2>/dev/null || true
-
-  if [ "$outcome" != "complete" ]; then
-    echo "ERROR: backup remoto final do Minecraft nao concluiu (${outcome:-timeout});"
-    echo "  destroy cancelado para preservar o PVC."
-    $KUBECTL get pods -n minecraft -l "job-name=$job_name" 2>/dev/null || true
-    $KUBECTL logs -n minecraft "job/$job_name" --all-containers=true 2>/dev/null || true
-    exit 1
-  fi
-
-  # Registra QUAL backup foi feito, para o deploy restaurar exatamente este.
-  #
-  # Sem isto o restore escolhia "o mais recente do catalogo do Longhorn", e o
-  # catalogo e populado por uma sincronizacao assincrona a partir da OCI. Num
-  # cluster recem-criado ele comeca vazio e vai enchendo; o restore encontrava
-  # uma lista PARCIAL, pegava o mais novo dela e seguia satisfeito.
-  #
-  # Aconteceu em 04/09/2026: o backup final ficou pronto as 18:19 UTC, o
-  # catalogo so o indexou as 19:15, e o restore rodou no meio — escolheu um
-  # backup de 02/09. O mundo voltou dois dias e meio atras, e o deploy.sh
-  # imprimiu "Backup do Minecraft restaurado" porque, do ponto de vista dele,
-  # restaurou mesmo. So nao o certo.
-  #
-  # Esperar mais tempo nao conserta: nao ha sinal de que a sincronizacao
-  # terminou, so de que ainda nao terminou. O que conserta e parar de adivinhar
-  # — quem acabou de fazer o backup sabe o nome dele.
-  # Aqui "o mais recente" E confiavel, ao contrario do restore: este cluster
-  # esta vivo ha horas e o catalogo do Longhorn ja esta inteiro sincronizado. O
-  # problema de lista parcial so existe em cluster recem-criado.
-  local backup_name
-  backup_name=$($KUBECTL -n longhorn-system get backups.longhorn.io -o json 2>/dev/null \
-    | jq -r '[.items[]
-        | select(.status.state == "Completed")
-        | select(((.status.labels.KubernetesStatus // .spec.labels.KubernetesStatus // "{}") | fromjson? // {})
-          | .namespace == "minecraft" and .pvcName == "minecraft-data")]
-      | sort_by(.status.backupCreatedAt)
-      | last
-      | .metadata.name // empty' || true)
-
-  if [ -z "${backup_name:-}" ]; then
-    echo "ERROR: backup concluiu mas nao consegui identificar seu nome no Longhorn."
-    echo "  Sem o nome, o deploy voltaria a adivinhar o backup — que e o defeito"
-    echo "  que este registro existe para evitar. Destroy cancelado."
-    exit 1
-  fi
-
-  printf '%s\n' "$backup_name" > "$SCRIPT_DIR/.ultimo-backup-minecraft"
-  echo "==> Backup remoto final do Minecraft concluido: $backup_name"
-  echo "    Nome registrado em .ultimo-backup-minecraft para o proximo deploy."
-}
-
 delete_argocd_applications() {
   if ! $KUBECTL get crd applications.argoproj.io >/dev/null 2>&1; then
     echo "==> ArgoCD nao instalado; nenhuma Application a remover."
@@ -319,8 +202,6 @@ wait_longhorn_volumes_drained() {
   echo "  AVISO: ainda restam volumes no Longhorn apos 3 min; seguindo mesmo assim."
   $KUBECTL get volumes.longhorn.io -n longhorn-system 2>/dev/null || true
 }
-
-backup_minecraft_world
 
 delete_argocd_applications
 

@@ -40,8 +40,7 @@ func TestLonghornLimitsConcurrentRebuildPerNode(t *testing.T) {
 }
 
 // O seed (Terraform) tem de declarar o mesmo limite: e ele que vale entre a
-// criacao do cluster e o primeiro sync do ArgoCD, janela em que o
-// restore_minecraft_data do deploy.sh ja cria volume.
+// criacao do cluster e o primeiro sync do ArgoCD.
 func TestLonghornSeedMatchesRebuildLimit(t *testing.T) {
 	t.Parallel()
 	values := seedHelmValues(t, "longhorn")
