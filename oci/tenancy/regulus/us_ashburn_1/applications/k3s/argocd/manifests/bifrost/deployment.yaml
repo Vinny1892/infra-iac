@@ -8,9 +8,7 @@ metadata:
   labels:
     app: bifrost
 spec:
-  # 0 de proposito (t_39fdbea1): drena o hermes-share e desanexa o volume
-  # Longhorn antes de o PV migrar para bifrost/bifrost-data.
-  replicas: 0
+  replicas: 1
   strategy:
     # SQLite (WAL) num so processo e PVC RWO: nunca dois pods ao mesmo tempo.
     type: Recreate

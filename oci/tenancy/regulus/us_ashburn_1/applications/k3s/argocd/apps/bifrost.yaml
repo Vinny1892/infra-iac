@@ -11,9 +11,8 @@ metadata:
   annotations:
     # ESO, cert-manager/issuer, Traefik e Longhorn ja precisam estar prontos.
     argocd.argoproj.io/sync-wave: "4"
-  # Sem resources-finalizer de proposito (t_39fdbea1): no rename para bifrost,
-  # o prune do k3s-oci-apps apaga so a Application, sem cascata no PVC
-  # hermes-data. O namespace antigo sai a mao depois do smoke do bifrost.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
 spec:
   project: oci-workloads
   source:

@@ -96,8 +96,7 @@ func TestBifrostDeploymentHonorsRuntimeContract(t *testing.T) {
 		t.Error("placeholder digest: pin the real multi-arch index digest of the release")
 	}
 	checks := map[string][2]any{
-		// 0 durante a migracao para bifrost (t_39fdbea1): o volume precisa desanexar.
-		"replicas":                 {dig(deploy, "spec", "replicas"), 0},
+		"replicas":                 {dig(deploy, "spec", "replicas"), 1},
 		"strategy":                 {dig(deploy, "spec", "strategy", "type"), "Recreate"},
 		"automountSAToken":         {dig(pod, "automountServiceAccountToken"), false},
 		"runAsNonRoot":             {dig(pod, "securityContext", "runAsNonRoot"), true},
