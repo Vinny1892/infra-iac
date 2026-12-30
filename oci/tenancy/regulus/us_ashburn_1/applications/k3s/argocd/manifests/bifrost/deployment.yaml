@@ -20,6 +20,10 @@ spec:
     metadata:
       labels:
         app: bifrost
+      annotations:
+        # O app le o ConfigMap so no boot e trocar o ConfigMap nao reinicia o
+        # pod. Mude este valor junto com qualquer mudanca no bifrost-config.
+        bifrost.vinny.dev.br/config-rev: "t_df68fca2-base-url-bifrost"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
