@@ -55,8 +55,7 @@ func TestLonghornBackupTargetPointsToOCI(t *testing.T) {
 	spec := docs[0]["spec"].(map[string]any)
 
 	assert.Equal(t, "s3://lab-longhorn-backup@us-ashburn-1/", spec["backupTargetURL"])
-	assert.Equal(t, "longhorn-oci-backup", spec["credentialSecret"],
-		"Secret novo; o longhorn-aws-backup fica so para rollback ate o desligamento do S3")
+	assert.Equal(t, "longhorn-oci-backup", spec["credentialSecret"])
 
 	// pollInterval agora e 0s (sem timer em memoria) e a cadencia de 6h vem do
 	// CronJob: ver longhorn_backuptarget_sync_test.go.
@@ -206,7 +205,7 @@ func TestAIMemoryBackupStorageClassUses16MiBBlocks(t *testing.T) {
 	assert.NotEqual(t, "true", annotations["storageclass.kubernetes.io/is-default-class"], "nao pode virar default")
 }
 
-func TestAIMemoryBackupPVCMigratedTo16MiBAndOldOneFrozen(t *testing.T) {
+func TestAIMemoryBackupPVCMigratedTo16MiBAndOldOneRemoved(t *testing.T) {
 	t.Parallel()
 	pvcs := aiMemoryPVCs(t)
 
@@ -221,19 +220,14 @@ func TestAIMemoryBackupPVCMigratedTo16MiBAndOldOneFrozen(t *testing.T) {
 	assert.Equal(t, "enabled", labels[aiMemoryBackupGroup])
 	assert.Contains(t, meta["annotations"].(map[string]any)["argocd.argoproj.io/sync-options"], "Prune=false")
 
-	// O antigo continua no git (nao e apagado: card destrutivo separado), mas
-	// fora de qualquer grupo com job. O grupo inerte impede o Longhorn de
-	// coloca-lo no `default` quando o label do ai-memory-backup sai.
-	old := pvcs[aiMemoryFrozenPVC]
-	require.NotNil(t, old, "PVC antigo fica ate o card destrutivo (t_dbb51f73)")
-	oldMeta := old["metadata"].(map[string]any)
-	oldLabels := oldMeta["labels"].(map[string]any)
-	assert.Equal(t, "enabled", oldLabels[longhornLabelSource])
-	assert.Equal(t, "enabled", oldLabels[aiMemoryFrozenGroup])
-	assert.NotContains(t, oldLabels, aiMemoryBackupGroup, "volume antigo nao pode ter backup nem GC")
-	assert.NotContains(t, oldLabels, longhornDefaultGroup)
-	assert.Contains(t, oldMeta["annotations"].(map[string]any)["argocd.argoproj.io/sync-options"], "Prune=false")
-	assert.Equal(t, "longhorn", old["spec"].(map[string]any)["storageClassName"], "SC de PVC e imutavel")
+	// O antigo (2 MiB, congelado) foi apagado em t_dbb51f73 com volume e BV.
+	// Voltar com ele recriaria um PVC vazio de 10Gi sem utilidade.
+	assert.NotContains(t, pvcs, aiMemoryFrozenPVC, "PVC antigo removido em t_dbb51f73")
+	for name, pvc := range pvcs {
+		labels, _ := pvc["metadata"].(map[string]any)["labels"].(map[string]any)
+		assert.NotContains(t, labels, aiMemoryFrozenGroup, "grupo inerte morreu com o PVC antigo: %s", name)
+		assert.NotContains(t, labels, longhornDefaultGroup, name)
+	}
 
 	// Nenhum RecurringJob pode morar no grupo inerte.
 	for _, doc := range decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "longhorn-backup-config", "recurring-jobs-ai-memory.yaml")) {
@@ -260,8 +254,8 @@ func TestAIMemoryBackupWritersUseNewPVC(t *testing.T) {
 	assert.Contains(t, string(raw), "tail -n +8", "7 tars locais: P2 (7->2) foi vetado")
 }
 
-// O servidor gera o tar do backup. Na danebola (1 vCPU) o backup estoura a
-// liveness e o kubelet mata o servidor no meio; o pod tem de preferir a regulus.
+// O servidor gera o tar do backup. Na danebola (1 vCPU) esse trabalho disputa
+// CPU com o K3s; o pod tem de preferir a regulus.
 func TestAIMemoryServerPrefersControlPlaneNode(t *testing.T) {
 	t.Parallel()
 	docs := decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "ai-memory", "deployment.yaml"))
@@ -276,4 +270,42 @@ func TestAIMemoryServerPrefersControlPlaneNode(t *testing.T) {
 	expr := prefs[0].(map[string]any)["preference"].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)
 	assert.Equal(t, "node-role.kubernetes.io/control-plane", expr["key"])
 	assert.Equal(t, []any{"true"}, expr["values"])
+}
+
+// Liveness nao pode executar `ai-memory status`: esse comando consulta o store
+// e pode exceder o timeout durante consolidacao ou backup, matando um servidor
+// que ainda responde HTTP. O endpoint raso /healthz e a fonte correta.
+func TestAIMemoryLivenessUsesHTTPHealthz(t *testing.T) {
+	t.Parallel()
+	docs := decodeYAMLDocs(t, k3sPath(t, "argocd", "manifests", "ai-memory", "deployment.yaml"))
+	require.Len(t, docs, 1)
+	podSpec := docs[0]["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	containers := podSpec["containers"].([]any)
+	require.Len(t, containers, 1)
+	probe := containers[0].(map[string]any)["livenessProbe"].(map[string]any)
+	assert.NotContains(t, probe, "exec")
+	httpGet := probe["httpGet"].(map[string]any)
+	assert.Equal(t, "/healthz", httpGet["path"])
+	assert.Equal(t, "http", httpGet["port"])
+
+	// The kubelet sends Host: <podIP>:<port>, rejected (403) by the
+	// AI_MEMORY_ALLOWED_HOSTS allowlist; the probe must pin an allowed Host.
+	headers, ok := httpGet["httpHeaders"].([]any)
+	require.True(t, ok, "liveness httpGet must set httpHeaders with an allowed Host")
+	host := ""
+	for _, h := range headers {
+		hm := h.(map[string]any)
+		if hm["name"] == "Host" {
+			host, _ = hm["value"].(string)
+		}
+	}
+	require.NotEmpty(t, host, "liveness httpGet must set a Host header")
+	var allowed string
+	for _, e := range containers[0].(map[string]any)["env"].([]any) {
+		em := e.(map[string]any)
+		if em["name"] == "AI_MEMORY_ALLOWED_HOSTS" {
+			allowed, _ = em["value"].(string)
+		}
+	}
+	assert.Contains(t, strings.Split(allowed, ","), host)
 }

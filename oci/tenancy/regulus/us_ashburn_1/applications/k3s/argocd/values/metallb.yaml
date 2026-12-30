@@ -12,6 +12,27 @@
 frrk8s:
   enabled: false
 
+# Contencao A1 da danebola (t_45884c76, parecer t_8e8ab9e5): o controller
+# reiniciou 4 vezes em 7 dias na danebola (1 OCPU, steal ate 38%). Ele e
+# stateless e PREFERE a vm-regulus (nunca required: com ela fora, sobe na
+# danebola); requests dao CPU shares sem limite de CPU (limite = throttle).
+# Reduz o blast radius; NAO devolve CPU a danebola. O speaker (DaemonSet
+# node-local) fica como esta. TestDanebolaA1* renderiza e trava.
+controller:
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: In
+                values: ["true"]
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+
 speaker:
   tolerations:
     - key: node-role.kubernetes.io/control-plane
