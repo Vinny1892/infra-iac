@@ -93,11 +93,26 @@ resource "cloudflare_ruleset" "http_config_settings" {
     action      = "set_config"
     description = "k3s origin TLS (strict + PQC no Traefik)"
     enabled     = true
-    expression  = "(http.host in {\"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\" \"fortuna.vinny.dev.br\" \"render.vinny.dev.br\"})"
+    expression  = "(http.host in {\"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\" \"fortuna.vinny.dev.br\" \"render.vinny.dev.br\" \"airdrop.vinny.dev.br\"})"
     ref         = "k3s-origin-full-strict"
 
     action_parameters {
       ssl = "strict"
+    }
+  }
+
+  # O Rocket Loader da zona reescreve os <script> do HTML na borda (muda o type
+  # e injeta /cdn-cgi/.../rocket-loader.min.js). No hermes-share isso quebra o
+  # bootstrap do bundle WASM do Dioxus; desligado so para este host.
+  rules {
+    action      = "set_config"
+    description = "airdrop: sem Rocket Loader (bootstrap WASM)"
+    enabled     = true
+    expression  = "(http.host eq \"airdrop.vinny.dev.br\")"
+    ref         = "airdrop-no-rocket-loader"
+
+    action_parameters {
+      rocket_loader = false
     }
   }
 }

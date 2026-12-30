@@ -68,7 +68,7 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 		"oci-observability":    {namespaces: []string{"kube-system", "monitoring"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-storage":          {namespaces: []string{"longhorn-system"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding", "scheduling.k8s.io/PriorityClass", "storage.k8s.io/StorageClass"}},
 		"oci-honeypot":         {namespaces: []string{"honeypot"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
-		"oci-workloads":        {namespaces: []string{"ai-memory", "fortuna", "mcp", "render", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
+		"oci-workloads":        {namespaces: []string{"ai-memory", "fortuna", "hermes-share", "mcp", "render", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
 	}
 
 	if len(projects) != len(expected) {
@@ -194,9 +194,9 @@ func loadOCIArgoManifests(t *testing.T) (map[string]argoManifest, []argoManifest
 	// 23: o app minecraft saiu no descomissionamento de 29/12/2026 (t_2dd743dc,
 	// #130) e o render entrou (t_314abd2e). O AppProject oci-minecraft saiu no
 	// PR seguinte (t_d1ddd9ed), depois que o finalizer da Application terminou
-	// o cascade.
-	if len(applications) != 23 {
-		t.Fatalf("expected 23 OCI Applications, got %d", len(applications))
+	// o cascade. 24: hermes-share (airdrop.vinny.dev.br, t_4d7547d9).
+	if len(applications) != 24 {
+		t.Fatalf("expected 24 OCI Applications, got %d", len(applications))
 	}
 	return projects, applications
 }

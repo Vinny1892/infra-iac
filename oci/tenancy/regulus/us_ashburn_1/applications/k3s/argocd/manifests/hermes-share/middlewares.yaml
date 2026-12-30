@@ -1,0 +1,32 @@
+# A UI exige HTTPS (cookie Secure). A rota HTTP existe so para devolver
+# redirect permanente, seguindo o padrao da Fortuna e do render.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-https
+  namespace: hermes-share
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true
+---
+# Rate limit por IP de cliente, na frente do rate limit de login do app.
+# 20 req/s em media com burst 50 cobre o carregamento do bundle WASM e os
+# assets; flood e varredura levam 429 no Traefik.
+#
+# O IP vem do X-Forwarded-For da Cloudflare (depth 1 = entrada mais a direita),
+# confiavel porque o Traefik so preserva X-Forwarded-* das faixas da Cloudflare
+# (values/traefik.yaml) e o NSG da vm-regulus so aceita 80/443 delas.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit
+  namespace: hermes-share
+spec:
+  rateLimit:
+    average: 20
+    period: 1s
+    burst: 50
+    sourceCriterion:
+      ipStrategy:
+        depth: 1

@@ -1,0 +1,47 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: airdrop-vinny-dev-br
+  namespace: hermes-share
+spec:
+  secretName: hermes-share-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - airdrop.vinny.dev.br
+---
+# Corpo, WebSocket e borda:
+# - O Traefik nao limita o corpo; o limite so existe com o Middleware
+#   `buffering`, que tambem bufferiza o request inteiro. Nenhum aqui: o upload
+#   vai em streaming ate o app, que corta em max_upload_size (100 MB, igual ao
+#   teto da Cloudflare Free).
+# - WebSocket (/ws/signal/*): o Traefik faz o upgrade sozinho; nada a anotar.
+# - Rocket Loader da zona: desligado para este host na regra
+#   `airdrop-no-rocket-loader` do ruleset http_config_settings (dns/terragrunt.hcl),
+#   porque reescreve os <script> do bootstrap WASM do Dioxus.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hermes-share
+  namespace: hermes-share
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: airdrop.vinny.dev.br
+    traefik.ingress.kubernetes.io/router.middlewares: hermes-share-redirect-https@kubernetescrd,hermes-share-rate-limit@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: airdrop.vinny.dev.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: hermes-share
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - airdrop.vinny.dev.br
+      secretName: hermes-share-tls

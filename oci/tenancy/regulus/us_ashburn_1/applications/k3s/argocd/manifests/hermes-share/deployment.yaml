@@ -1,0 +1,141 @@
+# Contrato de execucao: docs/DEPLOYMENT.md do Vinny1892/hermes (target
+# `runtime`: porta 8080, UID/GID 999, estado todo em /var/lib/hermes).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hermes-share
+  namespace: hermes-share
+  labels:
+    app: hermes-share
+spec:
+  replicas: 1
+  strategy:
+    # SQLite (WAL) num so processo e PVC RWO: nunca dois pods ao mesmo tempo.
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: hermes-share
+  template:
+    metadata:
+      labels:
+        app: hermes-share
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # So na regulus; a danebola nao recebe nada deste app. O label real do
+      # node e vm-regulus-vnic (kubectl get nodes -L kubernetes.io/hostname).
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - vm-regulus-vnic
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hermes
+          # Index multi-arch (amd64+arm64) do release v0.1.0 (tag 187619c).
+          image: ghcr.io/vinny1892/hermes:v0.1.0@sha256:c94899edf095a70ed907e54ce92b5b33fefea9af56cb260c5080d34c6eb4a0ea
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: HERMES_CONFIG
+              value: /etc/hermes/hermes.toml
+            - name: HERMES_DB_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-share
+                  key: HERMES_DB_KEY
+            - name: ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-share
+                  key: ADMIN_EMAIL
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hermes-share
+                  key: ADMIN_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            # Argon2 default (19 MiB) com no maximo 4 em paralelo + upload em
+            # streaming: cabe folgado em 256Mi.
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/hermes
+            - name: config
+              mountPath: /etc/hermes
+              readOnly: true
+            # Temporarios do SQLite (sort/vacuum) com rootfs read-only.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: hermes-data
+        - name: config
+          configMap:
+            name: hermes-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hermes-share
+  namespace: hermes-share
+  labels:
+    app: hermes-share
+spec:
+  type: ClusterIP
+  selector:
+    app: hermes-share
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
