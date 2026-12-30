@@ -151,6 +151,16 @@ func newMercurioBackupEnv(t *testing.T) mercurioBackupEnv {
 		"skills/.hub/index-cache/hub.json":     "{}\n",
 		"skills/.hub/taps.json":                "{}\n",
 		"skills/.curator_backups/t/skills.tgz": "tgz\n",
+		// Regressao t_e4a3a1f3: estes estouraram o teto de 15/12 a 30/12.
+		"kanban/boards/core-team/workspaces/t_x/repo/.git/objects/pack/p.pack": "pack\n",
+		"kanban/boards/core-team/attachments/t_x/nota.md":                      "anexo\n",
+		"backups/hermes-20261214-pre103/data-config.tar.zst":                   "snapshot\n",
+		"backups/config/config.yaml.good.20261230":                             "a: b\n",
+		"state.db.pre-fts-rebuild":                                             "copia\n",
+		"bin/render-engine":                                                    "atual\n",
+		"bin/render-engine.v0.2.0":                                             "versao velha\n",
+		"bin/render-worker.v0.3.0":                                             "versao velha\n",
+		".disk_reserve":                                                        "reserva\n",
 	}
 	for rel, body := range files {
 		p := filepath.Join(e.src, rel)
@@ -236,13 +246,15 @@ func TestMercurioBackupAppendOnlyEncryptedAndSelective(t *testing.T) {
 	m := e.members(t, daily)
 	for _, want := range []string{".env", "auth.json", "config.yaml", "memories/MEMORY.md",
 		"profiles/leo/skills/s/SKILL.md", "state.db", "kanban.db", "profiles/leo/state.db",
-		"logs/agent.log", "skills/.hub/taps.json"} {
+		"logs/agent.log", "skills/.hub/taps.json", "kanban/boards/core-team/attachments/t_x/nota.md",
+		"backups/config/config.yaml.good.20261230", "bin/render-engine"} {
 		assert.Contains(t, m, want)
 	}
 	for _, name := range m {
 		for _, banned := range []string{"workspace", "cache", ".worktrees", "node_modules", ".local",
 			"lsp", ".bak", ".venv", "-wal", "-shm", "snap/", "tmp/", "agent.log.1", "tirith",
-			"curator_backups"} {
+			"curator_backups", "hermes-20261214", "pre-fts", "render-engine.v", "render-worker.v",
+			"disk_reserve"} {
 			assert.NotContains(t, name, banned, "%s nao deveria estar no backup", name)
 		}
 	}
