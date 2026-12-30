@@ -1,27 +1,27 @@
-# hermes-share: compartilhamento de arquivos (repo Vinny1892/hermes; nao e o
-# Hermes Agent). Publico em airdrop.vinny.dev.br, auth no proprio app.
+# bifrost (ex-hermes-share): compartilhamento de arquivos (repo
+# Vinny1892/bifrost). Publico em airdrop.vinny.dev.br, auth no proprio app.
 # Aprovacoes: PVC 4Gi sem backup (t_29cff611) e dominio airdrop
 # (hermes/leo:decisions/hermes-share-dominio-airdrop.md).
+# Rename total hermes-share -> bifrost em t_39fdbea1 (ordem do Vinicius, 30/12).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: hermes-share
+  name: bifrost
   namespace: argocd
   annotations:
     # ESO, cert-manager/issuer, Traefik e Longhorn ja precisam estar prontos.
     argocd.argoproj.io/sync-wave: "4"
-  # Sem resources-finalizer de proposito (t_39fdbea1): no rename para bifrost,
-  # o prune do k3s-oci-apps apaga so a Application, sem cascata no PVC
-  # hermes-data. O namespace antigo sai a mao depois do smoke do bifrost.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
 spec:
   project: oci-workloads
   source:
     repoURL: https://github.com/Vinny1892/infra-iac.git
     targetRevision: master
-    path: oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/hermes-share
+    path: oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/bifrost
   destination:
     server: https://kubernetes.default.svc
-    namespace: hermes-share
+    namespace: bifrost
   syncPolicy:
     automated:
       prune: true

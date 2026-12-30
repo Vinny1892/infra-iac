@@ -1,27 +1,25 @@
-# Contrato de execucao: docs/DEPLOYMENT.md do Vinny1892/hermes (target
-# `runtime`: porta 8080, UID/GID 999, estado todo em /var/lib/hermes).
+# Contrato de execucao: docs/DEPLOYMENT.md do Vinny1892/bifrost (target
+# `runtime`: porta 8080, UID/GID 999, estado todo em /var/lib/bifrost).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: hermes-share
-  namespace: hermes-share
+  name: bifrost
+  namespace: bifrost
   labels:
-    app: hermes-share
+    app: bifrost
 spec:
-  # 0 de proposito (t_39fdbea1): drena o hermes-share e desanexa o volume
-  # Longhorn antes de o PV migrar para bifrost/bifrost-data.
-  replicas: 0
+  replicas: 1
   strategy:
     # SQLite (WAL) num so processo e PVC RWO: nunca dois pods ao mesmo tempo.
     type: Recreate
   revisionHistoryLimit: 3
   selector:
     matchLabels:
-      app: hermes-share
+      app: bifrost
   template:
     metadata:
       labels:
-        app: hermes-share
+        app: bifrost
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -45,30 +43,40 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: hermes
-          # Index multi-arch (amd64+arm64) do release v0.1.2 (tag e3e28af).
-          image: ghcr.io/vinny1892/hermes:v0.1.2@sha256:3c526f270b07b11caf819d5df7fb03c53c2673872e0cb1cc84d464c0b488dcf0
+        - name: bifrost
+          # :edge e mutavel; o que vale e o digest do index multi-arch
+          # (linux/amd64 + linux/arm64), pull anonimo conferido em 30/12 (t_39fdbea1).
+          image: ghcr.io/vinny1892/bifrost:edge@sha256:c1cde72addbcd07225bf455afad34252226c81f2e55f78af3b67b6e5660df394
           ports:
             - name: http
               containerPort: 8080
               protocol: TCP
           env:
-            - name: HERMES_CONFIG
+            # O binario so le o toml apontado por BIFROST_CONFIG (sem fallback
+            # para HERMES_*). Caminho e mount mantidos de proposito.
+            - name: BIFROST_CONFIG
               value: /etc/hermes/hermes.toml
-            - name: HERMES_DB_KEY
+            # A imagem traz DATABASE_URL=sqlite:/var/lib/bifrost/bifrost.db por
+            # ENV. Sem este override o app abriria um banco NOVO e vazio: o
+            # arquivo de producao, herdado do hermes-share, chama hermes.db.
+            - name: DATABASE_URL
+              value: sqlite:/var/lib/bifrost/hermes.db
+            - name: STORAGE_DIR
+              value: /var/lib/bifrost/uploads
+            - name: BIFROST_DB_KEY
               valueFrom:
                 secretKeyRef:
-                  name: hermes-share
-                  key: HERMES_DB_KEY
+                  name: bifrost
+                  key: BIFROST_DB_KEY
             - name: ADMIN_EMAIL
               valueFrom:
                 secretKeyRef:
-                  name: hermes-share
+                  name: bifrost
                   key: ADMIN_EMAIL
             - name: ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: hermes-share
+                  name: bifrost
                   key: ADMIN_PASSWORD
           securityContext:
             allowPrivilegeEscalation: false
@@ -107,7 +115,7 @@ spec:
             failureThreshold: 6
           volumeMounts:
             - name: data
-              mountPath: /var/lib/hermes
+              mountPath: /var/lib/bifrost
             - name: config
               mountPath: /etc/hermes
               readOnly: true
@@ -117,10 +125,10 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: hermes-data
+            claimName: bifrost-data
         - name: config
           configMap:
-            name: hermes-config
+            name: bifrost-config
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi
@@ -128,14 +136,14 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: hermes-share
-  namespace: hermes-share
+  name: bifrost
+  namespace: bifrost
   labels:
-    app: hermes-share
+    app: bifrost
 spec:
   type: ClusterIP
   selector:
-    app: hermes-share
+    app: bifrost
   ports:
     - name: http
       port: 80

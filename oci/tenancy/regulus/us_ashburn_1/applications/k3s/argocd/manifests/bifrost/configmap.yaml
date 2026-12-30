@@ -1,12 +1,17 @@
-# Config nao secreta do hermes (src/server/config.rs). Lido via HERMES_CONFIG;
-# env vars tem prioridade sobre o arquivo. Segredos (HERMES_DB_KEY, ADMIN_*)
+# Config nao secreta do bifrost (src/server/config.rs). Lido via BIFROST_CONFIG
+# (caminho /etc/hermes/hermes.toml mantido no rename, decisao Leo 30/12);
+# env vars tem prioridade sobre o arquivo. Segredos (BIFROST_DB_KEY, ADMIN_*)
 # vem do ExternalSecret. R2/S3 e TURN ficam desligados: ligar so com
 # consentimento de custo do Vinicius.
+#
+# ATENCAO: [database].url, [storage.local].path e log abaixo NAO valem. O
+# Deployment fixa DATABASE_URL e STORAGE_DIR em /var/lib/bifrost e a imagem
+# traz RUST_LOG=bifrost=info; env sempre ganha do toml.
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: hermes-config
-  namespace: hermes-share
+  name: bifrost-config
+  namespace: bifrost
 data:
   hermes.toml: |
     [server]

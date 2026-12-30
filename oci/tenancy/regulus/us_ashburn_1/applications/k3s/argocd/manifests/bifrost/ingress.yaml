@@ -2,9 +2,9 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: airdrop-vinny-dev-br
-  namespace: hermes-share
+  namespace: bifrost
 spec:
-  secretName: hermes-share-tls
+  secretName: bifrost-tls
   issuerRef:
     name: letsencrypt-prod
     kind: ClusterIssuer
@@ -23,11 +23,11 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: hermes-share
-  namespace: hermes-share
+  name: bifrost
+  namespace: bifrost
   annotations:
     external-dns.alpha.kubernetes.io/hostname: airdrop.vinny.dev.br
-    traefik.ingress.kubernetes.io/router.middlewares: hermes-share-redirect-https@kubernetescrd,hermes-share-rate-limit@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: bifrost-redirect-https@kubernetescrd,bifrost-rate-limit@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:
@@ -38,10 +38,10 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: hermes-share
+                name: bifrost
                 port:
                   number: 80
   tls:
     - hosts:
         - airdrop.vinny.dev.br
-      secretName: hermes-share-tls
+      secretName: bifrost-tls

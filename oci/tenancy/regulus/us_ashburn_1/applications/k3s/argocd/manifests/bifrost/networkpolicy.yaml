@@ -1,10 +1,10 @@
-# O hermes so recebe (Traefik). Com R2 e TURN desligados ele nao chama nada:
+# O bifrost so recebe (Traefik). Com R2 e TURN desligados ele nao chama nada:
 # egress fechado, inclusive DNS. Ligar R2/TURN exige liberar 443 aqui.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: default-deny-all
-  namespace: hermes-share
+  namespace: bifrost
 spec:
   podSelector: {}
   policyTypes:
@@ -14,12 +14,12 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: hermes-share
-  namespace: hermes-share
+  name: bifrost
+  namespace: bifrost
 spec:
   podSelector:
     matchLabels:
-      app: hermes-share
+      app: bifrost
   policyTypes:
     - Ingress
     - Egress
