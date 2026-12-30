@@ -102,7 +102,7 @@ resource "cloudflare_ruleset" "http_config_settings" {
   }
 
   # O Rocket Loader da zona reescreve os <script> do HTML na borda (muda o type
-  # e injeta /cdn-cgi/.../rocket-loader.min.js). No hermes-share isso quebra o
+  # e injeta /cdn-cgi/.../rocket-loader.min.js). No bifrost isso quebra o
   # bootstrap do bundle WASM do Dioxus; desligado so para este host.
   rules {
     action      = "set_config"

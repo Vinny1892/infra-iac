@@ -248,9 +248,9 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: ai-memory
     - server: https://kubernetes.default.svc
-      namespace: fortuna
+      namespace: bifrost
     - server: https://kubernetes.default.svc
-      namespace: hermes-share
+      namespace: fortuna
     - server: https://kubernetes.default.svc
       namespace: mcp
     - server: https://kubernetes.default.svc

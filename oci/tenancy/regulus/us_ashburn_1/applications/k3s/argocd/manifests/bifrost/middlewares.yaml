@@ -4,7 +4,7 @@ apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
   name: redirect-https
-  namespace: hermes-share
+  namespace: bifrost
 spec:
   redirectScheme:
     scheme: https
@@ -21,7 +21,7 @@ apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
   name: rate-limit
-  namespace: hermes-share
+  namespace: bifrost
 spec:
   rateLimit:
     average: 20

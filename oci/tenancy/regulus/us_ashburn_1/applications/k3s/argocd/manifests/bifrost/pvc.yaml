@@ -1,0 +1,26 @@
+# hermes.db (SQLCipher, WAL; o nome do arquivo ficou do hermes-share) e
+# uploads/ (backend local). 4Gi aprovado pelo Vinicius em t_29cff611; e o unico
+# volume do app.
+#
+# volumeName: o PVC so se liga ao PV que ja guarda os dados de producao (era
+# hermes-share/hermes-data). PVC nao muda de namespace; no rollout (t_39fdbea1)
+# o PV vai para Retain, o PVC antigo sai e o claimRef e limpo. Ate la este PVC
+# fica Pending: fail-closed, nunca cria volume vazio. Nao remova.
+#
+# Sem RecurringJob do Longhorn (sem label recurring-job-group), por decisao:
+# o conteudo e cache temporario (TTL de 7 dias, cota de 3 GB, upload maximo de
+# 100 MB). No monitor diario de backups ele aparece como "excluido por decisao
+# (cache TTL 7d)", nunca como falha. Fica com as 2 replicas do Longhorn.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bifrost-data
+  namespace: bifrost
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  volumeName: pvc-e4901394-ab3b-4cd0-b7e0-01e27781b96c
+  resources:
+    requests:
+      storage: 4Gi
