@@ -854,6 +854,48 @@ deploy_root_app() {
 
   echo "==> Aplicando ArgoCD root app-of-apps..."
   kubectl --kubeconfig "$KUBECONFIG_PATH" apply -f "$SCRIPT_DIR/argocd/root-app.yaml"
+
+  prune_orphan_storageclasses
+}
+
+# StorageClasses que o deploy.sh criava de forma imperativa (fora do ArgoCD) e
+# cujo consumidor saiu do cluster. Ninguem mais as recria, e o ArgoCD nao poda
+# o que nunca gerenciou — sem este passo elas sobrevivem para sempre.
+#
+#   minecraft-data: criada pelo antigo restore_minecraft_data, com `fromBackup`
+#   apontando para o backup AWS legado. O Minecraft foi descomissionado em
+#   29/12/2026 (t_2dd743dc). Parametros de StorageClass sao imutaveis: se o
+#   rollback M7 a encontrasse, restauraria o mundo errado.
+#
+# Idempotente: ausente => nada a fazer. Com qualquer PV/PVC usando a classe, nao
+# apaga (so avisa): apagar a SC nao mexe em volume, mas um consumidor vivo
+# significa que a premissa "orfa" caiu e alguem precisa olhar.
+ORPHAN_STORAGECLASSES=(minecraft-data)
+
+prune_orphan_storageclasses() {
+  local kc=(kubectl --kubeconfig "$KUBECONFIG_PATH")
+  local sc pv_classes pvc_classes consumers
+  for sc in "${ORPHAN_STORAGECLASSES[@]}"; do
+    if ! "${kc[@]}" get storageclass "$sc" >/dev/null 2>&1; then
+      continue
+    fi
+    # Falha fechada: sem conseguir listar PV/PVC nao ha como provar que a classe
+    # esta orfa, entao nao apaga.
+    if ! pv_classes=$("${kc[@]}" get pv \
+           -o jsonpath='{range .items[*]}{.spec.storageClassName}{"\n"}{end}') \
+       || ! pvc_classes=$("${kc[@]}" get pvc -A \
+           -o jsonpath='{range .items[*]}{.spec.storageClassName}{"\n"}{end}'); then
+      echo "AVISO: nao consegui listar PV/PVC; StorageClass $sc nao removida."
+      continue
+    fi
+    consumers=$(printf '%s\n%s\n' "$pv_classes" "$pvc_classes" | grep -cxF -- "$sc" || true)
+    if [ "${consumers:-0}" -gt 0 ]; then
+      echo "AVISO: StorageClass $sc ainda tem $consumers PV/PVC; nao removida."
+      continue
+    fi
+    echo "==> Removendo StorageClass orfa $sc (sem PV/PVC)..."
+    "${kc[@]}" delete storageclass "$sc" --ignore-not-found
+  done
 }
 
 verify() {
@@ -938,15 +980,17 @@ destroy() {
     if ssh -i "$SSH_KEY" -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$cleanup_vm_ip" \
          "sudo test -r /etc/rancher/k3s/k3s.yaml"; then
       fetch_kubeconfig "$cleanup_vm_ip"
-    elif [ -n "${MINECRAFT_VERIFIED_BACKUP:-}" ]; then
+    elif [ "${DESTROY_RESUME_WITHOUT_K3S:-}" = 1 ]; then
       # Retomada explicita: a tentativa anterior ja concluiu pre-destroy, Helm e
       # uninstall, mas falhou no provider OCI ao destruir compute. Sem K3s nao
-      # ha API para repetir/validar cleanup; o backup informado foi validado
-      # enquanto o cluster ainda estava vivo.
+      # ha API para repetir/validar cleanup, entao o operador declara que ele
+      # ja rodou. (Ate 29/12/2026 esta retomada era a MINECRAFT_VERIFIED_BACKUP,
+      # que tambem provava o backup final do mundo; saiu com o Minecraft.)
       cluster_cleanup=false
-      echo "==> K3s ja ausente; retomando destroy apos backup verificado."
+      echo "==> K3s ja ausente; retomando destroy (DESTROY_RESUME_WITHOUT_K3S=1)."
     else
-      echo "ERROR: K3s ausente e nenhum backup verificado foi informado; destroy cancelado."
+      echo "ERROR: K3s ausente na vm-regulus; destroy cancelado. Se uma tentativa"
+      echo "  anterior ja fez o cleanup do cluster, retome com DESTROY_RESUME_WITHOUT_K3S=1."
       exit 1
     fi
   elif [ ! -f "$KUBECONFIG_PATH" ]; then

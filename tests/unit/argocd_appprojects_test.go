@@ -64,7 +64,6 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 		"oci-cert-manager":     {namespaces: []string{"cert-manager", "kube-system"}, clusterKinds: []string{"admissionregistration.k8s.io/MutatingWebhookConfiguration", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "cert-manager.io/ClusterIssuer", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-cnpg":             {namespaces: []string{"cnpg-system"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/MutatingWebhookConfiguration", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-external-secrets": {namespaces: []string{"external-secrets"}, clusterKinds: []string{"admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "external-secrets.io/ClusterSecretStore", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
-		"oci-minecraft":        {namespaces: []string{"longhorn-system", "minecraft"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
 		"oci-networking":       {namespaces: []string{"external-dns", "metallb-system", "traefik"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "networking.k8s.io/IngressClass", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-observability":    {namespaces: []string{"kube-system", "monitoring"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingWebhookConfiguration", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding"}},
 		"oci-storage":          {namespaces: []string{"longhorn-system"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding", "scheduling.k8s.io/PriorityClass", "storage.k8s.io/StorageClass"}},
@@ -192,9 +191,9 @@ func loadOCIArgoManifests(t *testing.T) (map[string]argoManifest, []argoManifest
 			t.Fatal(err)
 		}
 	}
-	// 22: o app minecraft saiu no descomissionamento de 29/12/2026 (t_2dd743dc).
-	// O AppProject oci-minecraft sai num PR seguinte, depois que o finalizer da
-	// Application terminar o cascade (apagar o project antes travaria o delete).
+	// 22: o app minecraft saiu no descomissionamento de 29/12/2026 (t_2dd743dc,
+	// #130). O AppProject oci-minecraft saiu no PR seguinte (t_d1ddd9ed), depois
+	// que o finalizer da Application terminou o cascade.
 	if len(applications) != 22 {
 		t.Fatalf("expected 22 OCI Applications, got %d", len(applications))
 	}

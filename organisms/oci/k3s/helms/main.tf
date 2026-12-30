@@ -269,8 +269,9 @@ resource "helm_release" "longhorn" {
       # A StorageClass criada pelo seed tambem precisa da contagem certa.
       # Faltando isto, ela nasce com o default do chart — tres replicas — e todo
       # PVC criado entre o seed e o primeiro sync do ArgoCD fica Degraded, sem
-      # onde por a terceira copia. O restore_minecraft_data do deploy.sh cria
-      # PVC exatamente nessa janela.
+      # onde por a terceira copia. (O antigo restore_minecraft_data do
+      # deploy.sh criava PVC exatamente nessa janela; saiu com o Minecraft em
+      # 29/12/2026, mas qualquer restore pre-ArgoCD cai no mesmo caso.)
       persistence = {
         defaultClassReplicaCount = 2
       }

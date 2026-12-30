@@ -60,7 +60,7 @@ inputs = {
     # tres: foi assim que a danebola virou um segundo origin HTTP sem proxy
     # (Traefik DaemonSet com hostPort 80/443 nela tambem). Porta publica mora
     # no NSG da VM que precisa dela (unit network/nsg):
-    #   - regulus-public: 80/443 so da Cloudflare; 25565, 9987/udp, 30033 e 22
+    #   - regulus-public: 80/443 so da Cloudflare; 9987/udp, 30033 e 22
     #     (honeypot) do mundo;
     #   - mercurio-public: 80/443 do mundo (mercurio.vinny.dev.br, DNS-only);
     #   - danebola: sem NSG, so VCN.
