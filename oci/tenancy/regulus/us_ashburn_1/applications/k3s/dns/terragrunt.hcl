@@ -44,16 +44,8 @@ variable "zone_id"  { type = string }
 variable "vm_ip"    { type = string }
 variable "cloudflare_account_id" { type = string }
 
-# DNS records for HTTP(S) apps are managed by external-dns in K3s. Minecraft
-# uses a direct TCP connection, so its record must stay DNS-only.
-resource "cloudflare_record" "minecraft" {
-  zone_id = var.zone_id
-  name    = "minecraft"
-  type    = "A"
-  content = var.vm_ip
-  proxied = false
-  ttl     = 1
-}
+# DNS records for HTTP(S) apps are managed by external-dns in K3s. O registro
+# minecraft (DNS-only) saiu com o descomissionamento de 29/12/2026 (t_2dd743dc).
 
 # TeamSpeak tambem usa conexoes diretas UDP/TCP, que o proxy HTTP da Cloudflare
 # nao transporta no plano comum. Por isso o registro e DNS-only.

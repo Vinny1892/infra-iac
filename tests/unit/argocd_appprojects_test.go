@@ -192,8 +192,12 @@ func loadOCIArgoManifests(t *testing.T) (map[string]argoManifest, []argoManifest
 			t.Fatal(err)
 		}
 	}
-	if len(applications) != 24 {
-		t.Fatalf("expected 24 OCI Applications, got %d", len(applications))
+	// 23: o app minecraft saiu no descomissionamento de 29/12/2026 (t_2dd743dc)
+	// e o render entrou (t_314abd2e).
+	// O AppProject oci-minecraft sai num PR seguinte, depois que o finalizer da
+	// Application terminar o cascade (apagar o project antes travaria o delete).
+	if len(applications) != 23 {
+		t.Fatalf("expected 23 OCI Applications, got %d", len(applications))
 	}
 	return projects, applications
 }
