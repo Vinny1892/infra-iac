@@ -271,6 +271,35 @@ func TestMercurioBackupAppendOnlyEncryptedAndSelective(t *testing.T) {
 	assert.NotContains(t, out, "SEGREDO_DE_TESTE")
 }
 
+// Os indices FTS5 do Hermes sao derivados de `messages` e saem so da copia:
+// o banco vivo continua com eles e o restore tem `messages` integro.
+func TestMercurioBackupStripsDerivedFTSFromSnapshotOnly(t *testing.T) {
+	e := newMercurioBackupEnv(t)
+	live := filepath.Join(e.src, "profiles/leo/state.db")
+	runIn(t, nil, "sqlite3", live, `CREATE TABLE messages(id INTEGER PRIMARY KEY, content TEXT);
+CREATE VIRTUAL TABLE messages_fts USING fts5(content);
+CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+INSERT INTO messages(content) VALUES ('ola mundo'), ('segunda');`)
+
+	out, err := e.run(t, nil, "backup")
+	require.NoError(t, err, out)
+	out, err = e.run(t, nil, "verify", "--keep")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "integrity_check ok: profiles/leo/state.db")
+
+	restored, err := filepath.Glob(filepath.Join(e.root, "w", "verify.*", "restore", "profiles/leo/state.db"))
+	require.NoError(t, err)
+	require.Len(t, restored, 1)
+	q := `SELECT (SELECT count(*) FROM messages) || ' ' ||
+  (SELECT count(*) FROM sqlite_master WHERE name GLOB 'messages_fts*');`
+	assert.Equal(t, "2 0", strings.TrimSpace(runIn(t, nil, "sqlite3", restored[0], q)),
+		"restore com messages e sem FTS")
+	assert.NotEqual(t, "2 0", strings.TrimSpace(runIn(t, nil, "sqlite3", live, q)),
+		"o banco vivo nao pode perder o FTS")
+}
+
 // Arquivo que o find lista mas o tar nao consegue ler (sessao efemera apagada
 // no meio, ou sem permissao) nao pode entrar na contagem da metadata; senao o
 // verify reprova um backup bom.

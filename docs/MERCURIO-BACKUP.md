@@ -27,6 +27,8 @@ verificado em `t_a2cc4945`).
 
 **SQLite:** cada arquivo com cabeçalho `SQLite format 3` vira um snapshot com `VACUUM INTO`, numa única transação de leitura. O `.backup` do CLI copia de 100 em 100 páginas e recomeça a cada escrita de outra conexão. No `state.db` do Hermes, que é escrito o tempo todo, ele nunca terminou.
 
+**FTS derivado fora da cópia:** na cópia, e só nela, o script apaga as tabelas virtuais `messages_fts*` e os triggers delas, e depois roda `VACUUM`. O banco vivo não é tocado. Esses índices são reconstruíveis a partir de `messages` e ocupavam 65% do `state.db` raiz: 376 MB caíram para 131 MB, e o trigram quase não comprime. Só o `state.db` raiz, comprimido, passou de ~190 MB para 28,8 MB. No restore não há passo manual: no primeiro `SessionDB()`, o Hermes vê os triggers FTS faltando, recria as tabelas e reindexa (`hermes_state.py`, `triggers_need_repair` → `_rebuild_fts_indexes`). Medido em 2026-12-30 com uma cópia do `state.db` do atlas: 9010/9010 linhas em `messages_fts` e em `messages_fts_trigram`, 6 triggers, 34 s para abrir. Para desligar: `MERCURIO_BACKUP_STRIP_FTS=0`.
+
 ## Instalação (sem root, sem passo do Vinícius)
 
 ```bash
@@ -79,7 +81,7 @@ gpg --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt /tmp/m.gpg \
 gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME" /tmp/m.gpg
 ```
 
-Depois, com o gateway **parado**: confira `PRAGMA integrity_check` dos `.db`, mova `/opt/data.restore` para o lugar de `/opt/data` e preserve `workspace/`, que não está no backup e vem do GitHub. Os caches e toolchains excluídos se recriam sozinhos ou pelo instalador.
+Depois, com o gateway **parado**: confira `PRAGMA integrity_check` dos `.db`, mova `/opt/data.restore` para o lugar de `/opt/data` e preserve `workspace/`, que não está no backup e vem do GitHub. Na primeira subida, o gateway reconstrói o FTS de cada `state.db` (dezenas de segundos por perfil); a busca de sessões só fica completa depois disso. Os caches e toolchains excluídos se recriam sozinhos ou pelo instalador.
 
 `--long=27` é obrigatório no `zstd -d`: sem ele, a descompressão recusa a janela de 128 MB.
 
