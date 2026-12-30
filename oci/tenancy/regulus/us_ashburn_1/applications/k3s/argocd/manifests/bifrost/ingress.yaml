@@ -1,15 +1,15 @@
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: airdrop-vinny-dev-br
+  name: bifrost-vinny-dev-br
   namespace: bifrost
 spec:
-  secretName: bifrost-tls
+  secretName: bifrost-vinny-dev-br-tls
   issuerRef:
     name: letsencrypt-prod
     kind: ClusterIssuer
   dnsNames:
-    - airdrop.vinny.dev.br
+    - bifrost.vinny.dev.br
 ---
 # Corpo, WebSocket e borda:
 # - O Traefik nao limita o corpo; o limite so existe com o Middleware
@@ -20,14 +20,64 @@ spec:
 # - Rocket Loader da zona: desligado para este host na regra
 #   `airdrop-no-rocket-loader` do ruleset http_config_settings (dns/terragrunt.hcl),
 #   porque reescreve os <script> do bootstrap WASM do Dioxus.
+# Dominio bifrost.vinny.dev.br desde t_df68fca2 (ordem do Vinicius, 30/12).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: bifrost
   namespace: bifrost
   annotations:
-    external-dns.alpha.kubernetes.io/hostname: airdrop.vinny.dev.br
+    external-dns.alpha.kubernetes.io/hostname: bifrost.vinny.dev.br
     traefik.ingress.kubernetes.io/router.middlewares: bifrost-redirect-https@kubernetescrd,bifrost-rate-limit@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: bifrost.vinny.dev.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bifrost
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - bifrost.vinny.dev.br
+      secretName: bifrost-vinny-dev-br-tls
+---
+# Dominio antigo: airdrop.vinny.dev.br so devolve 301 para
+# https://bifrost.vinny.dev.br, preservando path e query (t_df68fca2).
+# REMOVER QUANDO O VINICIUS DECIDIR: apagar este Certificate, o Ingress
+# bifrost-airdrop-redirect, o Middleware redirect-to-bifrost e o airdrop no
+# dns/terragrunt.hcl.
+#
+# O Ingress abaixo mantem o registro DNS do airdrop (external-dns) e um TLS
+# valido no origin (a Cloudflare usa SSL strict para o host). Certificate e
+# secret bifrost-tls sao os mesmos de antes da troca: nada e reemitido.
+# O redirect acontece no Traefik; o request nunca chega ao app.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: airdrop-vinny-dev-br
+  namespace: bifrost
+spec:
+  secretName: bifrost-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - airdrop.vinny.dev.br
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bifrost-airdrop-redirect
+  namespace: bifrost
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: airdrop.vinny.dev.br
+    traefik.ingress.kubernetes.io/router.middlewares: bifrost-rate-limit@kubernetescrd,bifrost-redirect-to-bifrost@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:

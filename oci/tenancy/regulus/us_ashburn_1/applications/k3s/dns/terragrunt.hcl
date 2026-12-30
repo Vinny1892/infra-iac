@@ -93,7 +93,7 @@ resource "cloudflare_ruleset" "http_config_settings" {
     action      = "set_config"
     description = "k3s origin TLS (strict + PQC no Traefik)"
     enabled     = true
-    expression  = "(http.host in {\"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\" \"fortuna.vinny.dev.br\" \"render.vinny.dev.br\" \"airdrop.vinny.dev.br\"})"
+    expression  = "(http.host in {\"memory.vinny.dev.br\" \"grafana-mcp.vinny.dev.br\" \"grafana-k3s.vinny.dev.br\" \"argocd-k3s.vinny.dev.br\" \"fortuna.vinny.dev.br\" \"render.vinny.dev.br\" \"bifrost.vinny.dev.br\" \"airdrop.vinny.dev.br\"})"
     ref         = "k3s-origin-full-strict"
 
     action_parameters {
@@ -103,12 +103,15 @@ resource "cloudflare_ruleset" "http_config_settings" {
 
   # O Rocket Loader da zona reescreve os <script> do HTML na borda (muda o type
   # e injeta /cdn-cgi/.../rocket-loader.min.js). No bifrost isso quebra o
-  # bootstrap do bundle WASM do Dioxus; desligado so para este host.
+  # bootstrap do bundle WASM do Dioxus; desligado so para os hosts dele.
+  # O ref ficou com o nome antigo de proposito: trocar o ref recria a regra.
+  # airdrop.vinny.dev.br so redireciona (301) para bifrost.vinny.dev.br desde
+  # t_df68fca2; sai daqui quando o Vinicius mandar tirar o redirect.
   rules {
     action      = "set_config"
-    description = "airdrop: sem Rocket Loader (bootstrap WASM)"
+    description = "bifrost: sem Rocket Loader (bootstrap WASM)"
     enabled     = true
-    expression  = "(http.host eq \"airdrop.vinny.dev.br\")"
+    expression  = "(http.host in {\"bifrost.vinny.dev.br\" \"airdrop.vinny.dev.br\"})"
     ref         = "airdrop-no-rocket-loader"
 
     action_parameters {

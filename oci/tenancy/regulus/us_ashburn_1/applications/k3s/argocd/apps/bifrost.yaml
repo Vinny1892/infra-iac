@@ -1,7 +1,8 @@
 # bifrost (ex-hermes-share): compartilhamento de arquivos (repo
-# Vinny1892/bifrost). Publico em airdrop.vinny.dev.br, auth no proprio app.
-# Aprovacoes: PVC 4Gi sem backup (t_29cff611) e dominio airdrop
-# (hermes/leo:decisions/hermes-share-dominio-airdrop.md).
+# Vinny1892/bifrost). Publico em bifrost.vinny.dev.br, auth no proprio app.
+# Aprovacoes: PVC 4Gi sem backup (t_29cff611); dominio bifrost.vinny.dev.br
+# por ordem do Vinicius em 30/12 (t_df68fca2), com airdrop.vinny.dev.br em 301
+# ate ele mandar tirar (historico: hermes/leo:decisions/hermes-share-dominio-airdrop.md).
 # Rename total hermes-share -> bifrost em t_39fdbea1 (ordem do Vinicius, 30/12).
 apiVersion: argoproj.io/v1alpha1
 kind: Application

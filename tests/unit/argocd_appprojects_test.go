@@ -195,7 +195,7 @@ func loadOCIArgoManifests(t *testing.T) (map[string]argoManifest, []argoManifest
 	// #130) e o render entrou (t_314abd2e). O AppProject oci-minecraft saiu no
 	// PR seguinte (t_d1ddd9ed), depois que o finalizer da Application terminou
 	// o cascade. 24: bifrost (ex-hermes-share,
-	// airdrop.vinny.dev.br, t_4d7547d9; rename total em t_39fdbea1).
+	// t_4d7547d9; rename total em t_39fdbea1; bifrost.vinny.dev.br em t_df68fca2).
 	if len(applications) != 24 {
 		t.Fatalf("expected 24 OCI Applications, got %d", len(applications))
 	}

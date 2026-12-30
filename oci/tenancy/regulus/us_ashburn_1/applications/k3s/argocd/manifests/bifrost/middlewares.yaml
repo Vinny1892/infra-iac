@@ -30,3 +30,17 @@ spec:
     sourceCriterion:
       ipStrategy:
         depth: 1
+---
+# Dominio antigo airdrop.vinny.dev.br -> bifrost.vinny.dev.br (t_df68fca2).
+# 301 com path e query preservados; cobre http e https num salto so.
+# REMOVER QUANDO O VINICIUS DECIDIR (junto com o Ingress bifrost-airdrop-redirect).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-to-bifrost
+  namespace: bifrost
+spec:
+  redirectRegex:
+    regex: ^https?://airdrop\.vinny\.dev\.br/(.*)
+    replacement: https://bifrost.vinny.dev.br/${1}
+    permanent: true

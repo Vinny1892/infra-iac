@@ -10,12 +10,16 @@ import (
 	"testing"
 )
 
-// bifrost (repo Vinny1892/bifrost, ex-hermes-share) em airdrop.vinny.dev.br.
-// Aprovacoes: PVC 4Gi sem backup (t_29cff611) e dominio airdrop
-// (hermes/leo:decisions/hermes-share-dominio-airdrop.md). Rename total para
-// bifrost em t_39fdbea1, sem fallback HERMES_*. hermes.vinny.dev.br e reservado
-// para outro uso e nao pode aparecer aqui.
-const bifrostHost = "airdrop.vinny.dev.br"
+// bifrost (repo Vinny1892/bifrost, ex-hermes-share) em bifrost.vinny.dev.br
+// desde t_df68fca2 (ordem do Vinicius, 30/12). O dominio antigo
+// airdrop.vinny.dev.br so devolve 301 para o novo ate o Vinicius mandar tirar
+// (historico: hermes/leo:decisions/hermes-share-dominio-airdrop.md).
+// Aprovacao do PVC 4Gi sem backup: t_29cff611. Rename total para bifrost em
+// t_39fdbea1, sem fallback HERMES_*. hermes.vinny.dev.br e reservado para outro
+// uso e nao pode aparecer aqui.
+const bifrostHost = "bifrost.vinny.dev.br"
+
+const bifrostLegacyHost = "airdrop.vinny.dev.br"
 
 // PV Longhorn que guarda o hermes.db de producao desde t_4d7547d9. O PVC novo
 // so pode se ligar a ele: sem volumeName o Argo criaria um volume vazio e o app
@@ -270,13 +274,13 @@ func TestBifrostExternalSecretUsesOnlyItsItem(t *testing.T) {
 func TestBifrostIngressTLSRateLimitAndStreaming(t *testing.T) {
 	t.Parallel()
 	docs := bifrostResources(t)
-	cert := findResource(t, docs, "Certificate", "airdrop-vinny-dev-br")
-	if dig(cert, "spec", "issuerRef", "name") != "letsencrypt-prod" || dig(cert, "spec", "dnsNames", 0) != bifrostHost || dig(cert, "spec", "secretName") != "bifrost-tls" {
-		t.Errorf("Certificate must use letsencrypt-prod for %s into bifrost-tls", bifrostHost)
+	cert := findResource(t, docs, "Certificate", "bifrost-vinny-dev-br")
+	if dig(cert, "spec", "issuerRef", "name") != "letsencrypt-prod" || dig(cert, "spec", "dnsNames", 0) != bifrostHost || dig(cert, "spec", "secretName") != "bifrost-vinny-dev-br-tls" {
+		t.Errorf("Certificate must use letsencrypt-prod for %s into bifrost-vinny-dev-br-tls", bifrostHost)
 	}
 	ing := findResource(t, docs, "Ingress", "bifrost")
-	if dig(ing, "spec", "ingressClassName") != "traefik" || dig(ing, "spec", "rules", 0, "host") != bifrostHost || dig(ing, "spec", "tls", 0, "secretName") != "bifrost-tls" {
-		t.Errorf("Ingress must publish %s through Traefik with bifrost-tls", bifrostHost)
+	if dig(ing, "spec", "ingressClassName") != "traefik" || dig(ing, "spec", "rules", 0, "host") != bifrostHost || dig(ing, "spec", "tls", 0, "hosts", 0) != bifrostHost || dig(ing, "spec", "tls", 0, "secretName") != "bifrost-vinny-dev-br-tls" {
+		t.Errorf("Ingress must publish %s through Traefik with bifrost-vinny-dev-br-tls", bifrostHost)
 	}
 	if dig(ing, "spec", "rules", 0, "http", "paths", 0, "backend", "service", "name") != "bifrost" {
 		t.Error("Ingress must route to Service bifrost")
@@ -312,13 +316,79 @@ func TestBifrostIngressTLSRateLimitAndStreaming(t *testing.T) {
 		t.Fatal(err)
 	}
 	dns := string(raw)
-	if !strings.Contains(dns, `\"`+bifrostHost+`\"`) || !strings.Contains(dns, `ref         = "airdrop-no-rocket-loader"`) {
-		t.Errorf("dns must put %s in k3s-origin-full-strict and disable Rocket Loader for it", bifrostHost)
+	strict := regexp.MustCompile(`expression  = "\(http\.host in \{([^}]*)\}\)"\s+ref         = "k3s-origin-full-strict"`).FindStringSubmatch(dns)
+	rocket := regexp.MustCompile(`expression  = "\(http\.host in \{([^}]*)\}\)"\s+ref         = "airdrop-no-rocket-loader"`).FindStringSubmatch(dns)
+	if strict == nil || rocket == nil {
+		t.Fatal("dns must keep the k3s-origin-full-strict and airdrop-no-rocket-loader rules as http.host in {...}")
+	}
+	for _, host := range []string{bifrostHost, bifrostLegacyHost} {
+		if !strings.Contains(strict[1], `\"`+host+`\"`) {
+			t.Errorf("dns must put %s in k3s-origin-full-strict (valid cert on the origin)", host)
+		}
+		if !strings.Contains(rocket[1], `\"`+host+`\"`) {
+			t.Errorf("dns must disable Rocket Loader for %s (WASM bootstrap)", host)
+		}
 	}
 	for _, doc := range docs {
 		if strings.Contains(strings.ToLower(strings.Join(flatten(doc), " ")), "hermes.vinny.dev.br") {
 			t.Error("hermes.vinny.dev.br is reserved for another use and must not be created")
 		}
+	}
+}
+
+// airdrop.vinny.dev.br vira 301 para bifrost.vinny.dev.br (path e query
+// preservados) ate o Vinicius mandar tirar (t_df68fca2). O host antigo segue
+// com registro DNS e TLS valido no origin, mas nunca chega ao app.
+func TestBifrostLegacyAirdropHostRedirects(t *testing.T) {
+	t.Parallel()
+	docs := bifrostResources(t)
+	cert := findResource(t, docs, "Certificate", "airdrop-vinny-dev-br")
+	if dig(cert, "spec", "issuerRef", "name") != "letsencrypt-prod" || dig(cert, "spec", "dnsNames", 0) != bifrostLegacyHost || dig(cert, "spec", "secretName") != "bifrost-tls" {
+		t.Errorf("legacy Certificate must keep %s in bifrost-tls (no reissue on the switch)", bifrostLegacyHost)
+	}
+	ing := findResource(t, docs, "Ingress", "bifrost-airdrop-redirect")
+	if dig(ing, "spec", "rules", 0, "host") != bifrostLegacyHost || dig(ing, "spec", "tls", 0, "hosts", 0) != bifrostLegacyHost || dig(ing, "spec", "tls", 0, "secretName") != "bifrost-tls" {
+		t.Errorf("redirect Ingress must serve %s with bifrost-tls", bifrostLegacyHost)
+	}
+	if dig(ing, "metadata", "annotations", "external-dns.alpha.kubernetes.io/hostname") != bifrostLegacyHost {
+		t.Errorf("redirect Ingress must keep the %s DNS record via external-dns", bifrostLegacyHost)
+	}
+	mws, _ := dig(ing, "metadata", "annotations", "traefik.ingress.kubernetes.io/router.middlewares").(string)
+	if !strings.Contains(mws, "bifrost-redirect-to-bifrost@kubernetescrd") {
+		t.Errorf("redirect Ingress middlewares = %q, must include bifrost-redirect-to-bifrost", mws)
+	}
+	mw := findResource(t, docs, "Middleware", "redirect-to-bifrost")
+	regex, _ := dig(mw, "spec", "redirectRegex", "regex").(string)
+	replacement, _ := dig(mw, "spec", "redirectRegex", "replacement").(string)
+	if dig(mw, "spec", "redirectRegex", "permanent") != true || replacement != "https://"+bifrostHost+"/${1}" {
+		t.Errorf("redirect-to-bifrost must be permanent to https://%s/${1}", bifrostHost)
+	}
+	re, err := regexp.Compile(regex)
+	if err != nil {
+		t.Fatalf("redirect-to-bifrost regex: %v", err)
+	}
+	cases := map[string]string{
+		"https://airdrop.vinny.dev.br/f/abc?x=1": "https://bifrost.vinny.dev.br/f/abc?x=1",
+		"http://airdrop.vinny.dev.br/":           "https://bifrost.vinny.dev.br/",
+	}
+	goReplacement := strings.ReplaceAll(replacement, "${1}", "$1")
+	for in, want := range cases {
+		if got := re.ReplaceAllString(in, goReplacement); got != want {
+			t.Errorf("redirect %s -> %s, want %s", in, got, want)
+		}
+	}
+	if re.MatchString("https://bifrost.vinny.dev.br/f/abc") {
+		t.Error("redirect-to-bifrost must not match the new host (loop)")
+	}
+}
+
+// O app le o ConfigMap so no boot; a annotation de revisao faz o Argo
+// reiniciar o pod quando base_url muda.
+func TestBifrostConfigChangeRollsThePod(t *testing.T) {
+	t.Parallel()
+	deploy := findResource(t, bifrostResources(t), "Deployment", "bifrost")
+	if rev, _ := dig(deploy, "spec", "template", "metadata", "annotations", "bifrost.vinny.dev.br/config-rev").(string); rev == "" {
+		t.Error("Deployment bifrost needs the bifrost.vinny.dev.br/config-rev pod annotation")
 	}
 }
 
