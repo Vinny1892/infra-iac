@@ -140,36 +140,6 @@ spec:
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
-  name: oci-minecraft
-  namespace: argocd
-  annotations:
-    argocd.argoproj.io/sync-wave: "-10"
-spec:
-  description: Minecraft workload and its node-aware backup RBAC.
-  sourceRepos:
-    - https://github.com/Vinny1892/infra-iac.git
-  destinations:
-    - server: https://kubernetes.default.svc
-      namespace: minecraft
-    # Role/RoleBinding do backup para ler Volumes/Backups do Longhorn.
-    - server: https://kubernetes.default.svc
-      namespace: longhorn-system
-  clusterResourceWhitelist:
-    - group: ""
-      kind: Namespace
-    # Sem ClusterRole(Binding): o RBAC do backup e so Role/RoleBinding
-    # namespaced. O orfao minecraft-backup-pv-read (#45) ja foi podado.
-    # VAP minecraft-backup-longhorn-ownership (#45): restringe o SA do backup a
-    # objetos Longhorn minecraft-*. Project exclusivo do minecraft, entao a
-    # permissao de criar politica de admissao nao vaza para outros apps.
-    - group: admissionregistration.k8s.io
-      kind: ValidatingAdmissionPolicy
-    - group: admissionregistration.k8s.io
-      kind: ValidatingAdmissionPolicyBinding
----
-apiVersion: argoproj.io/v1alpha1
-kind: AppProject
-metadata:
   name: oci-networking
   namespace: argocd
   annotations:

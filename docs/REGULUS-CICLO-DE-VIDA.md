@@ -539,13 +539,30 @@ Traefik, a regra 25565/tcp do NSG `regulus-public` e o registro Cloudflare
 backups `Completed`). Apagá-los exige novo OK do dono. O label de node
 `workload=minecraft` da danebola também ficou (ver comentário em `join_agent`).
 
+**Limpeza do PR seguinte (card `t_d1ddd9ed`):** saiu o AppProject
+`oci-minecraft` (mantido no #130 até o finalizer da Application terminar o
+cascade; o root app poda com `prune: true`). A StorageClass `minecraft-data`,
+criada de forma imperativa pelo antigo `restore_minecraft_data` e com
+`fromBackup` apontando para o backup AWS legado, é removida pelo passo
+idempotente `prune_orphan_storageclasses` do `deploy.sh` (roda no fim de
+`deploy_root_app`, em `deploy` e `helms-only`). Ele só apaga se nenhum PV/PVC
+usa a classe, e não apaga se não conseguir listar. A retomada de destroy sem
+K3s, antes `MINECRAFT_VERIFIED_BACKUP`, virou `DESTROY_RESUME_WITHOUT_K3S=1`.
+
 ### Rollback (procedimento M7)
 
-1. Reverter o PR do descomissionamento (`git revert`), por PR. **Antes do
-   merge**, garantir que a StorageClass `minecraft-data` aponte para o backup
-   OCI certo: parâmetros de StorageClass são imutáveis, e a SC que sobrou de
-   um deploy antigo pode apontar para um backup AWS legado. Se ela existir,
-   remova-a (é estado imperativo do `deploy.sh`, nunca foi do ArgoCD).
+1. Reverter, por PR, **os dois PRs**: primeiro a limpeza (`t_d1ddd9ed`), depois
+   o descomissionamento (#130, `b8332d2`). Reverter só o #130 traz a
+   Application `minecraft` de volta com `project: oci-minecraft` inexistente,
+   e ela fica em `InvalidSpecError` sem sincronizar nada. O revert da limpeza
+   recria o AppProject (wave `-10`, antes da Application) e tira o
+   `prune_orphan_storageclasses`. Isso importa porque o `restore_minecraft_data`
+   restaurado recria exatamente a SC que ele poda.
+   **Antes do merge**, conferir que a StorageClass `minecraft-data` não existe
+   (`kubectl get sc minecraft-data` → `NotFound`). Parâmetros de StorageClass
+   são imutáveis, e uma SC de deploy antigo aponta para o backup AWS legado.
+   Se ela tiver voltado, rode `deploy.sh helms-only` com o código **atual**
+   (que ainda tem o passo de poda) antes de mergear o revert.
 2. Escrever o nome do backup em
    `oci/tenancy/regulus/us_ashburn_1/applications/k3s/.ultimo-backup-minecraft`
    (ex.: `minecraft-20261229t111502z`) e rodar o `restore_minecraft_data`
@@ -554,8 +571,16 @@ backups `Completed`). Apagá-los exige novo OK do dono. O label de node
    `restoreRequired=false`.
    Alternativa sem `deploy.sh` (método do reteste OCI-E/M7, `t_73f3b001`):
    Volume CR com `spec.fromBackup` + PV estático + PVC com `volumeName`.
-3. Mergear o revert: o ArgoCD recria o app sobre o PVC restaurado. Reaplicar
-   `network/nsg` e `k3s/dns` (terragrunt) para reabrir a 25565 e o DNS.
+3. Mergear o revert: o ArgoCD recria o app sobre o PVC restaurado. Reabrir a
+   25565 e o DNS por terragrunt, com plan salvo:
+   - `network/nsg`: `terragrunt plan -out=nsg.tfplan` (esperado: 1 to add, a
+     regra `regulus-public|6|0.0.0.0/0|25565`) e `terragrunt apply nsg.tfplan`;
+   - `k3s/dns`: **sempre** com
+     `terragrunt plan -target=cloudflare_record.minecraft -out=dns.tfplan` e
+     `terragrunt apply dns.tfplan`. Sem o `-target`, o plan arrasta drift alheio
+     ao Minecraft no ruleset `http_config_settings` (a lista de hosts Full
+     strict, que inclui o `fortuna`), e o apply mexeria em hosts que não fazem
+     parte do rollback. Visto no apply do descomissionamento (`t_2dd743dc`).
 4. Conferir o mundo (sha/tamanho do `level.dat`) antes de liberar acesso.
 
 ## Estado conhecido em aberto

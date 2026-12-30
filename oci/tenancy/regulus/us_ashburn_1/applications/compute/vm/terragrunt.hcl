@@ -42,8 +42,8 @@ dependency "reserved_ip" {
   mock_outputs_allowed_terraform_commands = ["validate", "plan", "init", "output", "destroy"]
 }
 
-# Portas publicas da vm-regulus (80/443 so da Cloudflare, Minecraft, TeamSpeak,
-# honeypot). A security list da subnet so libera a VCN; ver network/nsg.
+# Portas publicas da vm-regulus (80/443 so da Cloudflare, TeamSpeak, honeypot).
+# A security list da subnet so libera a VCN; ver network/nsg.
 dependency "nsg" {
   config_path = "../../../network/nsg"
 
