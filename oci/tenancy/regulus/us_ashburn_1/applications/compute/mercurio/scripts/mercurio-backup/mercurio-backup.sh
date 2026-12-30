@@ -36,6 +36,8 @@ MIN_FREE_KB=${MERCURIO_BACKUP_MIN_FREE_KB:-1000000}
 ZSTD_LEVEL=${MERCURIO_BACKUP_ZSTD_LEVEL:-12}
 ZSTD_LONG=${MERCURIO_BACKUP_ZSTD_LONG:-27}
 WEEKLY_EVERY_DAYS=${MERCURIO_BACKUP_WEEKLY_EVERY_DAYS:-7}
+# 1 = tira os indices FTS derivados da copia do SQLite (ver strip_derived_fts).
+STRIP_FTS=${MERCURIO_BACKUP_STRIP_FTS:-1}
 SELF_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 PUBKEY=${MERCURIO_BACKUP_PUBKEY:-$SELF_DIR/backup-pubkey.asc}
 KEY_FPR=${MERCURIO_BACKUP_KEY_FPR:-84CD4CACE52813F9353E72FED8852DB6305FEB8C}
@@ -81,6 +83,10 @@ select_paths() {
        -o -path ./image_cache -o -path ./audio_cache -o -path ./.rustup \
        -o -path ./.cargo -o -path ./.npm-global -o -path ./.bun \
        -o -path ./bin/tirith -o -path '*/skills/.curator_backups' \
+       -o -path './kanban/boards/*/workspaces' -o -path './backups/hermes-*' \
+       -o -path './bin/render-engine.*' -o -path './bin/render-worker.*' \
+       -o -path ./.disk_reserve -o -name '*.db.pre-*' \
+       -o -path './Documents/*/videos/*/build' -o -path './Documents/*/videos/*/out' \
        -o -name cache -o -name scratch -o -name .worktrees -o -name worktrees \
        -o -name node_modules -o -name .venv -o -name venv -o -name lsp \
        -o -name index-cache -o -name scan-cache \
@@ -105,6 +111,29 @@ sqlite_snapshot() {
   rm -f -- "$dst"
   sqlite3 -readonly -bail -cmd '.timeout 60000' "$src" "VACUUM INTO '$dst';" ||
     die "snapshot falhou: $src"
+  [[ $STRIP_FTS == 1 ]] && strip_derived_fts "$dst"
+  return 0
+}
+
+# Indices FTS5 do Hermes (messages_fts e messages_fts_trigram) sao derivados
+# de `messages`. Eles ocupavam 65% do state.db (376 MB -> 131 MB sem eles) e o
+# trigram quase nao comprime: medido em 2026-12-30, o state.db cai de ~190 MB
+# para 28,8 MB no objeto. Saem SO da copia; o banco vivo nao e tocado. No
+# restore, o primeiro SessionDB() ve os triggers FTS faltando, recria as
+# tabelas e reindexa a partir de `messages` (hermes_state.py, _init_schema:
+# triggers_need_repair -> _rebuild_fts_indexes).
+strip_derived_fts() {
+  local db=$1 sql
+  sql=$(sqlite3 -readonly -bail "$db" \
+    "SELECT 'DROP TRIGGER IF EXISTS \"' || name || '\";' FROM sqlite_master
+       WHERE type = 'trigger' AND name GLOB 'messages_fts*';
+     SELECT 'DROP TABLE IF EXISTS \"' || name || '\";' FROM sqlite_master
+       WHERE type = 'table' AND name GLOB 'messages_fts*'
+         AND sql LIKE 'CREATE VIRTUAL TABLE%';") ||
+    die "ler o schema FTS falhou: $db"
+  [[ -n $sql ]] || return 0
+  sqlite3 -bail "$db" "BEGIN; $sql COMMIT; VACUUM;" ||
+    die "remover FTS derivado falhou: $db"
 }
 
 # Monta em $1:

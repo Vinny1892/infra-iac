@@ -151,6 +151,20 @@ func newMercurioBackupEnv(t *testing.T) mercurioBackupEnv {
 		"skills/.hub/index-cache/hub.json":     "{}\n",
 		"skills/.hub/taps.json":                "{}\n",
 		"skills/.curator_backups/t/skills.tgz": "tgz\n",
+		// Regressao t_e4a3a1f3: estes estouraram o teto de 15/12 a 30/12.
+		"kanban/boards/core-team/workspaces/t_x/repo/.git/objects/pack/p.pack": "pack\n",
+		"kanban/boards/core-team/attachments/t_x/nota.md":                      "anexo\n",
+		"backups/hermes-20261214-pre103/data-config.tar.zst":                   "snapshot\n",
+		"backups/config/config.yaml.good.20261230":                             "a: b\n",
+		"state.db.pre-fts-rebuild":                                             "copia\n",
+		"bin/render-engine":                                                    "atual\n",
+		"bin/render-engine.v0.2.0":                                             "versao velha\n",
+		"bin/render-worker.v0.3.0":                                             "versao velha\n",
+		".disk_reserve":                                                        "reserva\n",
+		"Documents/Mascote/videos/v1/build/video.mp4":                          "render intermediario\n",
+		"Documents/Mascote/videos/v1/out/v1.mp4":                               "render final\n",
+		"Documents/Mascote/videos/v1/timeline.js":                              "fonte\n",
+		"Documents/Mascote/prontos/v1.mp4":                                     "entregue\n",
 	}
 	for rel, body := range files {
 		p := filepath.Join(e.src, rel)
@@ -236,13 +250,16 @@ func TestMercurioBackupAppendOnlyEncryptedAndSelective(t *testing.T) {
 	m := e.members(t, daily)
 	for _, want := range []string{".env", "auth.json", "config.yaml", "memories/MEMORY.md",
 		"profiles/leo/skills/s/SKILL.md", "state.db", "kanban.db", "profiles/leo/state.db",
-		"logs/agent.log", "skills/.hub/taps.json"} {
+		"logs/agent.log", "skills/.hub/taps.json", "kanban/boards/core-team/attachments/t_x/nota.md",
+		"backups/config/config.yaml.good.20261230", "bin/render-engine",
+		"Documents/Mascote/videos/v1/timeline.js", "Documents/Mascote/prontos/v1.mp4"} {
 		assert.Contains(t, m, want)
 	}
 	for _, name := range m {
 		for _, banned := range []string{"workspace", "cache", ".worktrees", "node_modules", ".local",
 			"lsp", ".bak", ".venv", "-wal", "-shm", "snap/", "tmp/", "agent.log.1", "tirith",
-			"curator_backups"} {
+			"curator_backups", "hermes-20261214", "pre-fts", "render-engine.v", "render-worker.v",
+			"disk_reserve", "v1/build", "v1/out"} {
 			assert.NotContains(t, name, banned, "%s nao deveria estar no backup", name)
 		}
 	}
@@ -257,6 +274,35 @@ func TestMercurioBackupAppendOnlyEncryptedAndSelective(t *testing.T) {
 	assert.Contains(t, out, "integrity_check ok: profiles/leo/state.db")
 	assert.Contains(t, out, "OK: restore de "+daily+" verificado")
 	assert.NotContains(t, out, "SEGREDO_DE_TESTE")
+}
+
+// Os indices FTS5 do Hermes sao derivados de `messages` e saem so da copia:
+// o banco vivo continua com eles e o restore tem `messages` integro.
+func TestMercurioBackupStripsDerivedFTSFromSnapshotOnly(t *testing.T) {
+	e := newMercurioBackupEnv(t)
+	live := filepath.Join(e.src, "profiles/leo/state.db")
+	runIn(t, nil, "sqlite3", live, `CREATE TABLE messages(id INTEGER PRIMARY KEY, content TEXT);
+CREATE VIRTUAL TABLE messages_fts USING fts5(content);
+CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+INSERT INTO messages(content) VALUES ('ola mundo'), ('segunda');`)
+
+	out, err := e.run(t, nil, "backup")
+	require.NoError(t, err, out)
+	out, err = e.run(t, nil, "verify", "--keep")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "integrity_check ok: profiles/leo/state.db")
+
+	restored, err := filepath.Glob(filepath.Join(e.root, "w", "verify.*", "restore", "profiles/leo/state.db"))
+	require.NoError(t, err)
+	require.Len(t, restored, 1)
+	q := `SELECT (SELECT count(*) FROM messages) || ' ' ||
+  (SELECT count(*) FROM sqlite_master WHERE name GLOB 'messages_fts*');`
+	assert.Equal(t, "2 0", strings.TrimSpace(runIn(t, nil, "sqlite3", restored[0], q)),
+		"restore com messages e sem FTS")
+	assert.NotEqual(t, "2 0", strings.TrimSpace(runIn(t, nil, "sqlite3", live, q)),
+		"o banco vivo nao pode perder o FTS")
 }
 
 // Arquivo que o find lista mas o tar nao consegue ler (sessao efemera apagada
