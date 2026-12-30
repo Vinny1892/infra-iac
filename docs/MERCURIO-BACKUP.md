@@ -21,7 +21,7 @@ verificado em `t_a2cc4945`).
 
 **Entra:** tudo em `/opt/data`: profiles (`state.db`, memórias, skills, config), `kanban.db`, `kanban/`, `memories/`, `skills/`, `cron/`, `.env`, `auth.json`, `.ssh/`, `.kube/config`, etc.
 
-**Fica de fora** (reconstruível ou cópia viva): `.cache/`, `.local/`, `.npm/`, `go/`, `tools/`, `.terraform.d/`, `.rancher/`, `.tflint.d/`, `.rustup/`, `.cargo/`, `runtime/`, `image_cache/`, `audio_cache/`, `bin/tirith` (binário reinstalável), `*/skills/.curator_backups/` (tarballs das próprias skills, já incluídas), `kanban/boards/*/workspaces/` (scratch e clones dos cards, que vêm do GitHub), `backups/hermes-*` (snapshot local de upgrade, que já é cópia de `/opt/data`), `bin/render-engine.*` e `bin/render-worker.*` (versões antigas, reconstruíveis pela tag; o binário atual entra) e `.disk_reserve` (arquivo de reserva de espaço). Também ficam de fora, em qualquer nível: `workspace/`, `cache/`, `scratch/`, `.worktrees/`, `node_modules/`, `.venv/`, `venv/`, `lsp/`, `index-cache/`, `scan-cache/`, `state-snapshots/`, `__pycache__/`, `*.bak*`, cópias manuais de banco `*.db.pre-*`, logs rotacionados `*.log.N`, `models_dev_cache.json`, `*-wal`, `*-shm` e `*-journal`. A lista está em um só lugar: `select_paths()`.
+**Fica de fora** (reconstruível ou cópia viva): `.cache/`, `.local/`, `.npm/`, `go/`, `tools/`, `.terraform.d/`, `.rancher/`, `.tflint.d/`, `.rustup/`, `.cargo/`, `runtime/`, `image_cache/`, `audio_cache/`, `bin/tirith` (binário reinstalável), `*/skills/.curator_backups/` (tarballs das próprias skills, já incluídas), `kanban/boards/*/workspaces/` (scratch e clones dos cards, que vêm do GitHub), `backups/hermes-*` (snapshot local de upgrade, que já é cópia de `/opt/data`), `bin/render-engine.*` e `bin/render-worker.*` (versões antigas, reconstruíveis pela tag; o binário atual entra), `.disk_reserve` (arquivo de reserva de espaço) e `Documents/*/videos/*/{build,out}/` (render intermediário e final dos vídeos, refeitos a partir das fontes da mesma pasta; o vídeo entregue fica em `prontos/`, que entra). Também ficam de fora, em qualquer nível: `workspace/`, `cache/`, `scratch/`, `.worktrees/`, `node_modules/`, `.venv/`, `venv/`, `lsp/`, `index-cache/`, `scan-cache/`, `state-snapshots/`, `__pycache__/`, `*.bak*`, cópias manuais de banco `*.db.pre-*`, logs rotacionados `*.log.N`, `models_dev_cache.json`, `*-wal`, `*-shm` e `*-journal`. A lista está em um só lugar: `select_paths()`.
 
 **Contagem:** a metadata `files` vem do `--index-file` do tar, ou seja, do que foi de fato gravado. Um arquivo que o `find` listou e sumiu antes do tar não entra na conta, por exemplo uma sessão efêmera do `.claude/sessions`. Sem isso, o `verify` reprovaria um backup bom. O primeiro objeto (`daily/mercurio-20261214T051920Z`) foi gravado antes dessa correção e declara 5 arquivos a mais do que contém.
 
@@ -112,3 +112,16 @@ Medido em 2026-12-14 no objeto `daily/mercurio-20261214T054751Z`, que continuou 
 | Depois das exclusões extras (`index-cache`, `.curator_backups`, logs rotacionados, `tirith`) | **127,5 MB**, 7716 arquivos, 38 SQLite, ~2 min |
 | Restore de teste (`mercurio-backup-verify.service`) | 38/38 `integrity_check ok`; metadata = tar = disco = 7716 |
 | Projeção no bucket | ≤ ~10 daily + 5 weekly ≈ 15 × 128 MB ≈ 1,9 GB (teto 3 GB garantido pelos 200 MB/objeto) |
+
+## Medições (2026-12-30, t_e4a3a1f3)
+
+O backup falhou com exit 3 de 15/12 a 30/12, com objetos entre 1,42 e 2,17 GB. Os daily/ expiraram e o verify de 27/12 não achou objeto. Dry-run sem envio, com o mesmo pipeline:
+
+| | Objeto |
+|---|---|
+| Script de 14/12 (5,42 GB brutos selecionados) | 1.708.710.357 B (timer de 30/12) |
+| + exclusões de arquivo (workspaces do kanban, `backups/hermes-*`, `*.db.pre-*`, binários versionados, `.disk_reserve`) | 311.477.661 B |
+| + FTS derivado fora da cópia do SQLite | 201.552.015 B |
+| + render `build/` e `out/` dos vídeos | **168.314.771 B**, 11375 arquivos, 40 SQLite |
+
+A folga é de 16% e o `state.db` cresce com o uso. Se voltar a encostar no teto, a próxima alavanca é o tamanho de `messages`, não o teto (decisão do Leo).

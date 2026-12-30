@@ -86,6 +86,7 @@ select_paths() {
        -o -path './kanban/boards/*/workspaces' -o -path './backups/hermes-*' \
        -o -path './bin/render-engine.*' -o -path './bin/render-worker.*' \
        -o -path ./.disk_reserve -o -name '*.db.pre-*' \
+       -o -path './Documents/*/videos/*/build' -o -path './Documents/*/videos/*/out' \
        -o -name cache -o -name scratch -o -name .worktrees -o -name worktrees \
        -o -name node_modules -o -name .venv -o -name venv -o -name lsp \
        -o -name index-cache -o -name scan-cache \

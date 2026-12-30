@@ -161,6 +161,10 @@ func newMercurioBackupEnv(t *testing.T) mercurioBackupEnv {
 		"bin/render-engine.v0.2.0":                                             "versao velha\n",
 		"bin/render-worker.v0.3.0":                                             "versao velha\n",
 		".disk_reserve":                                                        "reserva\n",
+		"Documents/Mascote/videos/v1/build/video.mp4":                          "render intermediario\n",
+		"Documents/Mascote/videos/v1/out/v1.mp4":                               "render final\n",
+		"Documents/Mascote/videos/v1/timeline.js":                              "fonte\n",
+		"Documents/Mascote/prontos/v1.mp4":                                     "entregue\n",
 	}
 	for rel, body := range files {
 		p := filepath.Join(e.src, rel)
@@ -247,14 +251,15 @@ func TestMercurioBackupAppendOnlyEncryptedAndSelective(t *testing.T) {
 	for _, want := range []string{".env", "auth.json", "config.yaml", "memories/MEMORY.md",
 		"profiles/leo/skills/s/SKILL.md", "state.db", "kanban.db", "profiles/leo/state.db",
 		"logs/agent.log", "skills/.hub/taps.json", "kanban/boards/core-team/attachments/t_x/nota.md",
-		"backups/config/config.yaml.good.20261230", "bin/render-engine"} {
+		"backups/config/config.yaml.good.20261230", "bin/render-engine",
+		"Documents/Mascote/videos/v1/timeline.js", "Documents/Mascote/prontos/v1.mp4"} {
 		assert.Contains(t, m, want)
 	}
 	for _, name := range m {
 		for _, banned := range []string{"workspace", "cache", ".worktrees", "node_modules", ".local",
 			"lsp", ".bak", ".venv", "-wal", "-shm", "snap/", "tmp/", "agent.log.1", "tirith",
 			"curator_backups", "hermes-20261214", "pre-fts", "render-engine.v", "render-worker.v",
-			"disk_reserve"} {
+			"disk_reserve", "v1/build", "v1/out"} {
 			assert.NotContains(t, name, banned, "%s nao deveria estar no backup", name)
 		}
 	}
