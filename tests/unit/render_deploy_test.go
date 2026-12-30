@@ -64,8 +64,9 @@ func TestRenderDeploymentHonorsRuntimeContract(t *testing.T) {
 	}
 	c := containers[0]
 	image, _ := dig(c, "image").(string)
-	if !regexp.MustCompile(`^ghcr\.io/vinny1892/render-server:0\.1\.[0-9]+@sha256:[0-9a-f]{64}$`).MatchString(image) {
-		t.Errorf("image %q must be 0.1.x pinned by digest", image)
+	// 0.2.x: o worker v0.3.4+ exige servidor 0.2.0+ (t_4793a238).
+	if !regexp.MustCompile(`^ghcr\.io/vinny1892/render-server:0\.2\.[0-9]+@sha256:[0-9a-f]{64}$`).MatchString(image) {
+		t.Errorf("image %q must be 0.2.x pinned by digest", image)
 	}
 	// O digest zerado so e aceitavel com o sync automatico explicitamente
 	// desligado: um merge acidental nao pode tentar subir imagem inexistente.
