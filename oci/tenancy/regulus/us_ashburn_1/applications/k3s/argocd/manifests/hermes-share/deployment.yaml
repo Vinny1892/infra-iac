@@ -8,7 +8,9 @@ metadata:
   labels:
     app: hermes-share
 spec:
-  replicas: 1
+  # 0 de proposito (t_39fdbea1): drena o hermes-share e desanexa o volume
+  # Longhorn antes de o PV migrar para bifrost/bifrost-data.
+  replicas: 0
   strategy:
     # SQLite (WAL) num so processo e PVC RWO: nunca dois pods ao mesmo tempo.
     type: Recreate
