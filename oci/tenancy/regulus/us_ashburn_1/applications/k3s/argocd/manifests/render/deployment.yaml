@@ -36,8 +36,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: render-server
-          # Index multi-arch (amd64+arm64) do release v0.1.0 (t_bf948aa8).
-          image: ghcr.io/vinny1892/render-server:0.1.0@sha256:304ab2c065b8271b673767f7809c9411c04c22678d99f8e5950d6997246b201d
+          # Index multi-arch (amd64+arm64) do release v0.1.1 (tag 5e54c38; inclui o
+          # fix de read_timeout >60 s do envio de resultado, que a v0.1.0 nao tem).
+          image: ghcr.io/vinny1892/render-server:0.1.1@sha256:fc34c4200749ef1374a5e258ad80175a8a9e9abe6e08296d9b6469374f7cd8ca
           args:
             - serve
           ports:

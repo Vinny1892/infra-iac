@@ -8,7 +8,7 @@ Servidor da fila de renders: o Leo envia jobs e os PCs com `render-worker` execu
 | Application | `argocd/apps/render.yaml` (projeto `oci-workloads`, PSA `restricted`) |
 | Manifests | `argocd/manifests/render/` |
 | Namespace | `render` |
-| Imagem | `ghcr.io/vinny1892/render-server:0.1.0@sha256:<digest>`, privada, puxada com `imagePullSecret` `ghcr-render` (ESO, `Lab-IAC/Github`) |
+| Imagem | `ghcr.io/vinny1892/render-server:0.1.1@sha256:<digest>`, privada, puxada com `imagePullSecret` `ghcr-render` (ESO, `Lab-IAC/Github`) |
 | Workload | 1 réplica, `Recreate`, uid/gid 10001 com `fsGroup`, rootfs read-only, `/tmp` em emptyDir de 128Mi |
 | Recursos | requests 50m/64Mi, limits 500m/512Mi (o `submit_job` do MCP segura até ~200 MiB) |
 | Probes | startup/readiness/liveness `GET /healthz` na 8080 (liveness com `failureThreshold: 6`) |
@@ -21,7 +21,7 @@ Servidor da fila de renders: o Leo envia jobs e os PCs com `render-worker` execu
 
 1. Criar o item `Lab-IAC/Render Server` com os campos `admin-password`, `leo-token` (≥ 24 caracteres) e
    `session-secret` (≥ 32 caracteres).
-2. Com o release `v0.1.0` publicado, troque o digest zerado do `deployment.yaml` pelo digest multi-arch e
+2. Com o release `v0.1.1` publicado (a v0.1.0 falha no envio de resultado acima de 60 s), troque o digest zerado do `deployment.yaml` pelo digest multi-arch e
    **remova `enabled: false`** de `apps/render.yaml` no mesmo commit. O teste `TestRenderDeploymentHonorsRuntimeContract`
    só aceita o digest zerado enquanto o sync automático estiver desligado.
 3. `terragrunt apply` na unit `k3s/dns`, que põe `render.vinny.dev.br` em Full (strict).
