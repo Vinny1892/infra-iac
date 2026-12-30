@@ -1,0 +1,28 @@
+# Config nao secreta do hermes (src/server/config.rs). Lido via HERMES_CONFIG;
+# env vars tem prioridade sobre o arquivo. Segredos (HERMES_DB_KEY, ADMIN_*)
+# vem do ExternalSecret. R2/S3 e TURN ficam desligados: ligar so com
+# consentimento de custo do Vinicius.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hermes-config
+  namespace: hermes-share
+data:
+  hermes.toml: |
+    [server]
+    host            = "0.0.0.0"
+    port            = 8080
+    base_url        = "https://airdrop.vinny.dev.br"
+    log             = "hermes=info"
+    max_upload_size = "100MB"
+    cookie_secure   = true
+
+    [database]
+    url = "sqlite:/var/lib/hermes/hermes.db"
+
+    [storage]
+    default_quota       = "3GB"
+    default_local_ratio = 100
+
+    [storage.local]
+    path = "/var/lib/hermes/uploads"

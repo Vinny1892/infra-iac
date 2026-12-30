@@ -1,0 +1,19 @@
+# hermes.db (SQLCipher, WAL) e uploads/ (backend local). 4Gi aprovado pelo
+# Vinicius em t_29cff611; e o unico volume do app.
+#
+# Sem RecurringJob do Longhorn (sem label recurring-job-group), por decisao:
+# o conteudo e cache temporario (TTL de 7 dias, cota de 3 GB, upload maximo de
+# 100 MB). No monitor diario de backups ele aparece como "excluido por decisao
+# (cache TTL 7d)", nunca como falha. Fica com as 2 replicas do Longhorn.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hermes-data
+  namespace: hermes-share
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 4Gi
