@@ -1,0 +1,47 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: render-vinny-dev-br
+  namespace: render
+spec:
+  secretName: render-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - render.vinny.dev.br
+---
+# Corpo e timeouts (uploads de ate 1 GiB):
+# - O Traefik nao limita o corpo; o limite so existe com o Middleware
+#   `buffering` (maxRequestBodyBytes), que tambem bufferiza o request inteiro.
+#   Por isso nenhum Middleware de buffering aqui: o corpo vai em streaming ate o
+#   app (equivale a proxy-body-size ilimitado + request-buffering off), e o app
+#   corta em RENDER_MAX_UPLOAD_BYTES (1 GiB).
+# - O host e proxied pela Cloudflare (external-dns --cloudflare-proxied), cujo
+#   plano corta corpo > 100 MB com 413 antes de chegar aqui. Upload maior que
+#   isso depende de decisao de rollout; ver docs/RENDER.md.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: render-server
+  namespace: render
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: render.vinny.dev.br
+    traefik.ingress.kubernetes.io/router.middlewares: render-redirect-https@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: render.vinny.dev.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: render-server
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - render.vinny.dev.br
+      secretName: render-tls

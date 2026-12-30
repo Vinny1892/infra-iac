@@ -1,0 +1,19 @@
+# render.db (SQLite WAL), blobs/ dos jobs e backups/ (VACUUM INTO diario,
+# 3 mantidos). 5Gi aprovado pelo Vinicius; e o unico volume do app.
+#
+# Sem RecurringJob do Longhorn (sem label recurring-job-group): a projecao de
+# requests no bucket OCI lab-longhorn-backup passa do teto de 57k/mes (conta
+# em docs/RENDER.md). O backup fica nos snapshots locais em /data/backups e
+# nas 2 replicas do Longhorn.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: render-data
+  namespace: render
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 5Gi
