@@ -10,15 +10,21 @@
 # roda com no-new-privileges), e o user_data da instancia nao pode mudar:
 # metadata nova forca REPLACEMENT na OCI e apagaria o /opt/data.
 #
-# Faz tres coisas, todas idempotentes:
+# Faz quatro coisas, todas idempotentes:
 #   1. sshd so com KEX pos-quantico (sntrup761x25519) e host key ed25519 — o
 #      mesmo drop-in que o `deploy.sh ssh-crypto` poe na regulus e na danebola;
-#   2. religa unattended-upgrades e os timers apt-daily, que o user_data desliga
+#   2. religa unattended-upgrades e os timers apt-daily (sem o needrestart
+#      reiniciar o Hermes), que o user_data desliga
 #      no primeiro boot (corrida do lock do apt) e nunca devolvia (achado M8c);
 #   3. remove pins obsoletos de *.vinny.dev.br no /etc/hosts. O de
 #      grafana-mcp apontava para um IP privado antigo da regulus e deixava o MCP
 #      do Grafana inacessivel; alem disso, o Traefik agora so aceita ML-KEM, que
-#      o OpenSSL 3.0 daqui nao fala, entao o caminho tem de ser pelo Cloudflare.
+#      o OpenSSL 3.0 daqui nao fala, entao o caminho tem de ser pelo Cloudflare;
+#   4. zram (swap comprimido em RAM, sem disco) e earlyoom. Em 18/12/2026 um
+#      render de video do Leo levou o commit a 131% da RAM (1 vCPU, 6 GB, sem
+#      swap): o kernel ficou descartando cache por ~1h20, o OOM killer nunca
+#      agiu e a VM so voltou com reset pela OCI. O zram da folga para picos; o
+#      earlyoom mata o maior processo antes do travamento, nao o sshd.
 #
 # A validacao do sshd e local e nao precisa de chave: a troca de chaves
 # acontece antes da autenticacao, entao "Permission denied" prova que o KEX
@@ -58,6 +64,14 @@ printf '%s\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 03:30:00' 'RandomizedDel
   > /etc/systemd/system/apt-daily.timer.d/50-window.conf
 printf '%s\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 06:30:00' 'RandomizedDelaySec=10m' 'Persistent=false' \
   > /etc/systemd/system/apt-daily-upgrade.timer.d/50-window.conf
+# O needrestart do 24.04 reinicia sozinho, depois de cada lib atualizada, os
+# servicos que a usam. Em 19/12/2026, no catch-up de ~190 pacotes, isso
+# derrubou o gateway do Hermes 4 vezes em 15 min, matando os turnos em curso.
+# Os servicos do Hermes so entram na lista; quem os reinicia e o operador.
+mkdir -p /etc/needrestart/conf.d
+printf '%s\n' '# harden-mercurio-host.sh: nao reiniciar o Hermes sozinho' \
+  '$nrconf{override_rc}{qr(^hermes-)} = 0;' > /etc/needrestart/conf.d/50-mercurio-hermes.conf
+perl -c /etc/needrestart/conf.d/50-mercurio-hermes.conf >/dev/null 2>&1 || { echo "ERROR: conf do needrestart invalida."; exit 1; }
 systemctl daemon-reload
 systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
 for unit in unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer; do
@@ -93,3 +107,27 @@ case "$neg" in *"no matching key exchange method"*) ;; *) echo "ERROR: KEX class
 systemctl stop mercurio-pqc-rollback.timer 2>/dev/null || true
 systemctl reset-failed mercurio-pqc-rollback.timer 2>/dev/null || true
 echo "OK: sshd do mercurio so aceita $PQ_KEX, host key ed25519."
+
+echo "==> memoria (zram + earlyoom)"
+export DEBIAN_FRONTEND=noninteractive
+if ! dpkg -s systemd-zram-generator earlyoom >/dev/null 2>&1; then
+  apt-get -o DPkg::Lock::Timeout=300 update -q
+  apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends systemd-zram-generator earlyoom
+fi
+printf '%s\n' '[zram0]' 'zram-size = ram / 2' 'compression-algorithm = zstd' 'swap-priority = 100' \
+  > /etc/systemd/zram-generator.conf
+# Com zram, swap e barato: swappiness alta e sem readahead de pagina.
+printf '%s\n' 'vm.swappiness = 100' 'vm.page-cluster = 0' > /etc/sysctl.d/90-zram.conf
+sysctl -q --system
+# Mata quando sobrar menos de 8% de RAM E menos de 15% de swap. Sem --avoid
+# para `(sd-pam)` (3 MiB, nao libera nada) e `hermes` (comm do gateway), o
+# dry-run do earlyoom 1.7 no mercurio escolhia os dois antes do ffmpeg do render.
+printf '%s\n' "EARLYOOM_ARGS=\"-r 3600 -m 8 -s 15 --avoid '^(sshd|systemd|systemd-journal|systemd-logind|dbus-daemon|[(]sd-pam[)]|hermes)\$' --prefer '^(ffmpeg|chrome|chromium)\$'\"" \
+  > /etc/default/earlyoom
+systemctl daemon-reload
+systemctl start systemd-zram-setup@zram0.service
+systemctl enable --quiet earlyoom
+systemctl restart earlyoom
+swapon --show=NAME --noheadings | grep -qx /dev/zram0 || { echo "ERROR: zram0 nao virou swap."; exit 1; }
+systemctl is-active --quiet earlyoom || { echo "ERROR: earlyoom nao esta ativo."; exit 1; }
+echo "  zram0 de $(swapon --show=SIZE --noheadings /dev/zram0) e earlyoom ativos."
