@@ -143,21 +143,6 @@ func TestLonghornBootstrapOnlyMaterializesOCISecret(t *testing.T) {
 	}
 }
 
-func TestRestoreForcesBackupTargetSync(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(k3sPath(t, "deploy.sh"))
-	require.NoError(t, err)
-	s := string(raw)
-	start := strings.Index(s, "restore_minecraft_data() {")
-	require.GreaterOrEqual(t, start, 0)
-	end := strings.Index(s[start:], "\n}\n")
-	require.Greater(t, end, 0)
-	body := s[start : start+end]
-	assert.Contains(t, body, "patch backuptarget default",
-		"com poll de 6h o catalogo de um cluster novo so chegaria no timer")
-	assert.Contains(t, body, "syncRequestedAt")
-}
-
 // P1 do t_a8024818: o GC do backupstore faz ~N+257 List por delete, com N =
 // blocos do BackupVolume. Com bloco de 16 MiB, N cai ~8x. backupBlockSize e
 // imutavel, entao o ai-memory ganhou PVC/BV novos e o volume antigo ficou

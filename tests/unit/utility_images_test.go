@@ -28,7 +28,6 @@ func TestKubectlCronJobsUseImageWithinSkew(t *testing.T) {
 
 	for _, m := range []struct{ dir, file string }{
 		{"longhorn-backup-config", "backup-target-sync.yaml"},
-		{"minecraft", "backup-cronjob.yaml"},
 	} {
 		m := m
 		t.Run(m.file, func(t *testing.T) {

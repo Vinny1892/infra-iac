@@ -103,7 +103,7 @@ func TestOCIRegulusHTTPOnlyFromCloudflare(t *testing.T) {
 		}
 	}
 	world := regexp.MustCompile(`\{ source = "0\.0\.0\.0/0", protocol = "(\d+)", port = (\d+)`)
-	allowed := map[string]bool{"6/25565": true, "17/9987": true, "6/30033": true, "6/22": true}
+	allowed := map[string]bool{"17/9987": true, "6/30033": true, "6/22": true}
 	for _, r := range world.FindAllStringSubmatch(body, -1) {
 		key := r[1] + "/" + r[2]
 		if !allowed[key] {
