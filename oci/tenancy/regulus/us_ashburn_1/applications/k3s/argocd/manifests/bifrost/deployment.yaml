@@ -46,10 +46,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: bifrost
-          # PLACEHOLDER fail-closed: tag e digest reais do index multi-arch do
-          # primeiro release de ghcr.io/vinny1892/bifrost entram na fase 2 do
-          # t_39fdbea1. Digest zerado nao puxa e o teste unitario reprova.
-          image: ghcr.io/vinny1892/bifrost:v0.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          # :edge e mutavel; o que vale e o digest do index multi-arch
+          # (linux/amd64 + linux/arm64), pull anonimo conferido em 30/12 (t_39fdbea1).
+          image: ghcr.io/vinny1892/bifrost:edge@sha256:c1cde72addbcd07225bf455afad34252226c81f2e55f78af3b67b6e5660df394
           ports:
             - name: http
               containerPort: 8080

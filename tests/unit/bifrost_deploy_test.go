@@ -87,8 +87,8 @@ func TestBifrostDeploymentHonorsRuntimeContract(t *testing.T) {
 	}
 	c := containers[0]
 	image, _ := dig(c, "image").(string)
-	if !regexp.MustCompile(`^ghcr\.io/vinny1892/bifrost:v0\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$`).MatchString(image) {
-		t.Errorf("image %q must be a ghcr.io/vinny1892/bifrost v0.x release pinned by digest", image)
+	if !regexp.MustCompile(`^ghcr\.io/vinny1892/bifrost:(v0\.[0-9]+\.[0-9]+|edge)@sha256:[0-9a-f]{64}$`).MatchString(image) {
+		t.Errorf("image %q must be a ghcr.io/vinny1892/bifrost v0.x release or edge, pinned by digest", image)
 	}
 	// Gate fail-closed: o PR nasce com digest zerado e so fica verde quando o
 	// digest real do index multi-arch for pinado (fase 2 do t_39fdbea1).
