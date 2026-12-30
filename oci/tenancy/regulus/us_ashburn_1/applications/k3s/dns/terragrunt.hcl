@@ -102,6 +102,78 @@ resource "cloudflare_ruleset" "http_config_settings" {
   }
 }
 
+# --- Cloudflare Access: render.vinny.dev.br (t_bd27a4d4) --------------------
+# Plano Zero Trust Free (teams_free, US$ 0, até 50 usuários). O IdP GitHub já
+# existia na conta (criado no painel); só o referenciamos pelo id, porque
+# gerenciá-lo aqui poria o client_secret do OAuth App no state.
+#
+# Os service tokens NÃO são recursos Terraform: o client_secret só aparece na
+# criação e iria parar no state. Foram criados pela API com o segredo gravado
+# direto no 1Password (Lab-IAC/Render Server, campos cf-access-<nome>-id/-secret).
+# Aqui entram só os ids (UUID do token, que não é credencial). Os tokens vencem
+# em 2027-12-30 (duration 8760h): renovar com "rotate" na API e regravar no 1P.
+variable "render_access_allowed_email" {
+  type      = string
+  sensitive = true
+}
+variable "github_idp_id"            { type = string }
+variable "render_service_token_ids" { type = map(string) }
+
+# Painel web (/, /login, /jobs*, /workers*, /upload, assets): login GitHub,
+# só a conta do Vinicius. O login por senha do painel continua por trás.
+resource "cloudflare_zero_trust_access_application" "render_panel" {
+  account_id                = var.cloudflare_account_id
+  name                      = "render-panel"
+  type                      = "self_hosted"
+  domain                    = "render.vinny.dev.br"
+  self_hosted_domains       = ["render.vinny.dev.br"]
+  session_duration          = "24h"
+  allowed_idps              = [var.github_idp_id]
+  auto_redirect_to_identity = true
+  app_launcher_visible      = false
+}
+
+resource "cloudflare_zero_trust_access_policy" "render_panel_github" {
+  account_id     = var.cloudflare_account_id
+  application_id = cloudflare_zero_trust_access_application.render_panel.id
+  name           = "render-panel-github-vinny1892"
+  precedence     = 1
+  decision       = "allow"
+
+  include {
+    email = [var.render_access_allowed_email]
+  }
+  # Mesmo e-mail por outro IdP (OTP etc.) não entra: exige o login GitHub.
+  require {
+    login_method = [var.github_idp_id]
+  }
+}
+
+# API das máquinas (/api/v1/*), MCP (/mcp) e /healthz: só service tokens. O
+# caminho mais específico vence o app do painel no mesmo host. O Bearer do
+# render-server continua valendo por trás (defesa em profundidade).
+resource "cloudflare_zero_trust_access_application" "render_api" {
+  account_id           = var.cloudflare_account_id
+  name                 = "render-api"
+  type                 = "self_hosted"
+  domain               = "render.vinny.dev.br/api/v1"
+  self_hosted_domains  = ["render.vinny.dev.br/api/v1", "render.vinny.dev.br/mcp", "render.vinny.dev.br/healthz"]
+  session_duration     = "1h"
+  app_launcher_visible = false
+}
+
+resource "cloudflare_zero_trust_access_policy" "render_api_service_tokens" {
+  account_id     = var.cloudflare_account_id
+  application_id = cloudflare_zero_trust_access_application.render_api.id
+  name           = "render-api-service-tokens"
+  precedence     = 1
+  decision       = "non_identity"
+
+  include {
+    service_token = values(var.render_service_token_ids)
+  }
+}
+
 output "k3s_ip" {
   value = var.vm_ip
 }
@@ -113,4 +185,13 @@ inputs = {
   cloudflare_account_id = "cde8e50a06dd73be33b9bfd8d7e16860"
   vm_ip                 = dependency.vm.outputs.instance_public_ip
   cloudflare_api_token  = run_cmd("--terragrunt-quiet", "op", "read", "op://Lab-IAC/Cloudflare API Token/credential")
+
+  # Access do render (t_bd27a4d4). O e-mail é PII e o repo é público: vem do 1P.
+  github_idp_id               = "3b62f6ac-f9a0-4de8-a173-4a6fc9536f8b"
+  render_access_allowed_email = run_cmd("--terragrunt-quiet", "op", "read", "op://Lab-IAC/Render Server/cf-access-allowed-email")
+  render_service_token_ids = {
+    render-leo          = "3fe48778-86a8-4d84-be59-92369cdab45d"
+    render-pc-windows-1 = "88e340a6-02b7-4e04-8a8d-a6631492859e"
+    render-pc-linux-1   = "468225d5-692e-4f5a-b2c2-be2d52c0201a"
+  }
 }
