@@ -50,7 +50,9 @@ spec:
         - name: bifrost
           # :edge e mutavel; o que vale e o digest do index multi-arch
           # (linux/amd64 + linux/arm64), pull anonimo conferido em 30/12 (t_39fdbea1).
-          image: ghcr.io/vinny1892/bifrost:edge@sha256:f188949348ee1909bde3493c1c922339a217646c86022e91a83d571810fb5ec7
+          # O digest NAO fica aqui: fica em kustomization.yaml (images[]), que o
+          # Argo CD Image Updater reescreve sozinho a cada :edge novo (t_2e5798aa).
+          image: ghcr.io/vinny1892/bifrost:edge
           ports:
             - name: http
               containerPort: 8080
