@@ -9,7 +9,7 @@ Servidor da fila de renders: o Leo envia jobs e os PCs com `render-worker` execu
 | Manifests | `argocd/manifests/render/` |
 | Namespace | `render` |
 | Imagem | `ghcr.io/vinny1892/render-server`, privada, puxada com `imagePullSecret` `ghcr-render` (ESO, `Lab-IAC/Github`). A versão viva fica **só** em `images[]` de `manifests/render/kustomization.yaml`, e o `deployment.yaml` guarda apenas o minor (`:0.3`) |
-| Deploy | Argo CD Image Updater (CR `manifests/image-updater-config/render.yaml`): `semver ~0.3`, só tags `X.Y.Z`, `linux/arm64`, commit direto no master. Patch sai sozinho; minor novo exige PR com snapshot antes (ver `docs/IMAGE-UPDATER.md`) |
+| Deploy | Argo CD Image Updater (CR `manifests/image-updater-config/render.yaml`): `semver ~0.3`, só tags `X.Y.Z`, commit direto no master. O `platforms: [linux/arm64]` do CR não filtra nada em semver na v1.4.1: o arm64 é garantido pela convenção de build do render-worker (ver `docs/IMAGE-UPDATER.md`). Patch sai sozinho; minor novo exige PR com snapshot antes (ver `docs/IMAGE-UPDATER.md`) |
 | Workload | 1 réplica, `Recreate`, uid/gid 10001 com `fsGroup`, rootfs read-only, `/tmp` em emptyDir de 128Mi |
 | Recursos | requests 50m/64Mi, limits 500m/512Mi (o `submit_job` do MCP segura até ~200 MiB) |
 | Probes | startup/readiness/liveness `GET /healthz` na 8080 (liveness com `failureThreshold: 6`) |
