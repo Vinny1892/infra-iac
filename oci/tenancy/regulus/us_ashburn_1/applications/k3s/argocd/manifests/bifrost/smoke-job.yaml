@@ -143,7 +143,9 @@ spec:
           command: ["python3", "-I", "/smoke/smoke.py"]
           env:
             - name: SMOKE_BASE_URL
-              value: https://bifrost.vinny.dev.br
+              # DRILL t_2e5798aa: URL invalida de proposito (falha forcada do hook
+              # para testar on-sync-failed -> Telegram). Revertido no PR seguinte.
+              value: https://smoke-drill.invalid
             - name: PYTHONDONTWRITEBYTECODE
               value: "1"
             - name: PYTHONUNBUFFERED
