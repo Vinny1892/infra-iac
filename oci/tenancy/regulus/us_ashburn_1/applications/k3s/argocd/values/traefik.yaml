@@ -64,6 +64,15 @@ ports:
     hostPort: 443
     forwardedHeaders:
       trustedIPs: *cloudflareTrustedIPs
+    # O padrão do Traefik v3 é readTimeout=60s por entrypoint: o corpo inteiro
+    # da requisição precisa chegar nesse prazo. O upload em pedaços do Bifrost
+    # manda PUTs de até ~33 MB, e o Vinicius pediu >= 10 min por pedaço para
+    # conexões lentas. Só readTimeout e só websecure (todo o tráfego da
+    # Cloudflare chega aqui; o web só redireciona). writeTimeout e idleTimeout
+    # ficam nos padrões do Traefik.
+    transport:
+      respondingTimeouts:
+        readTimeout: 600s
   teamspeak-voice:
     port: 9987
     expose:
