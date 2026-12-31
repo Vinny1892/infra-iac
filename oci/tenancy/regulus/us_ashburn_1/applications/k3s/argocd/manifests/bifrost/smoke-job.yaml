@@ -1,0 +1,182 @@
+# Smoke pos-deploy (t_2e5798aa), conforme docs/DEPLOYMENT.md do bifrost
+# ("Smoke test after a deploy"): healthz, passkey-endpoints, login por senha,
+# upload em pedacos de 34 MiB e download com sha256 igual. Roda como hook
+# PostSync em TODO sync da Application bifrost; se falhar, o sync fica Failed e
+# o Argo CD Notifications (trigger on-sync-failed) avisa pelo Alertmanager ->
+# ponte k3s-alert-bridge-telegram. Nao ha rollback automatico.
+#
+# Conta dedicada smoke@bifrost.vinny.dev.br (role User, sem fator, require_2fa
+# desligado para users, quota 2 GB = ~60 deploys/semana com TTL de 7 dias).
+# Credenciais no item Lab-IAC/Bifrost Smoke; o script nunca imprime a senha.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: bifrost-smoke
+  namespace: bifrost
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: onepassword
+    kind: ClusterSecretStore
+  target:
+    name: bifrost-smoke
+    creationPolicy: Owner
+    template:
+      type: Opaque
+  data:
+    - secretKey: SMOKE_EMAIL
+      remoteRef:
+        key: Bifrost Smoke/username
+    - secretKey: SMOKE_PASSWORD
+      remoteRef:
+        key: Bifrost Smoke/password
+---
+# O smoke sai pela URL publica (Cloudflare), como um usuario: DNS do cluster e
+# 443 so para as faixas IPv4 publicadas da Cloudflare
+# (https://www.cloudflare.com/ips-v4, conferidas em 31/12/2026). Nada de
+# ingress. O default-deny-all do namespace cobre o resto.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bifrost-smoke
+  namespace: bifrost
+spec:
+  podSelector:
+    matchLabels:
+      app: bifrost-smoke
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 173.245.48.0/20
+        - ipBlock:
+            cidr: 103.21.244.0/22
+        - ipBlock:
+            cidr: 103.22.200.0/22
+        - ipBlock:
+            cidr: 103.31.4.0/22
+        - ipBlock:
+            cidr: 141.101.64.0/18
+        - ipBlock:
+            cidr: 108.162.192.0/18
+        - ipBlock:
+            cidr: 190.93.240.0/20
+        - ipBlock:
+            cidr: 188.114.96.0/20
+        - ipBlock:
+            cidr: 197.234.240.0/22
+        - ipBlock:
+            cidr: 198.41.128.0/17
+        - ipBlock:
+            cidr: 162.158.0.0/15
+        - ipBlock:
+            cidr: 104.16.0.0/13
+        - ipBlock:
+            cidr: 104.24.0.0/14
+        - ipBlock:
+            cidr: 172.64.0.0/13
+        - ipBlock:
+            cidr: 131.0.72.0/22
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# Nome fixo (nao generateName): com BeforeHookCreation o Argo apaga o Job do
+# sync anterior antes de criar o novo, entao sempre sobra so o ultimo, com log,
+# para inspecao. backoffLimit 0: uma falha ja e falha (sem retry que mascare).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bifrost-smoke
+  namespace: bifrost
+  labels:
+    app: bifrost-smoke
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app: bifrost-smoke
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Mesma regra do app: nada do bifrost na danebola.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - vm-regulus-vnic
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: smoke
+          # python:3.13-alpine, index multi-arch fixado por digest em 31/12/2026.
+          image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+          command: ["python3", "-I", "/smoke/smoke.py"]
+          env:
+            - name: SMOKE_BASE_URL
+              value: https://bifrost.vinny.dev.br
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          envFrom:
+            - secretRef:
+                name: bifrost-smoke
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            # Pico medido em 31/12 (smoke.py 386e2faf, 34 MiB): maxrss 124 MiB.
+            # So existe durante o hook (~10 s).
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: smoke
+              mountPath: /smoke
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: smoke
+          configMap:
+            name: bifrost-smoke-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

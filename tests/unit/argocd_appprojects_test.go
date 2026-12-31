@@ -499,6 +499,11 @@ func loadLocalResources(t *testing.T, dir string, recurse bool) []fileResource {
 			if r.Kind == "" {
 				continue
 			}
+			// kustomization.yaml descreve o render, nao e recurso aplicado
+			// (manifests/bifrost virou Kustomize no t_2e5798aa).
+			if groupOf(r.APIVersion) == "kustomize.config.k8s.io" && r.Kind == "Kustomization" {
+				continue
+			}
 			rel, _ := filepath.Rel(dir, path)
 			resources = append(resources, fileResource{r, rel})
 		}

@@ -16,6 +16,37 @@ repoServer:
     requests:
       cpu: 100m
       memory: 128Mi
+# Argo CD Notifications (t_2e5798aa): sync que falha (ex.: hook PostSync do
+# smoke do bifrost) vira alerta no Alertmanager do cluster, e a ponte
+# k3s-alert-bridge-telegram (cron do perfil atlas) entrega no Telegram do
+# Vinicius. Assim nao entra token de Telegram novo no cluster. A assinatura e
+# por app (annotation notifications.argoproj.io/subscribe.on-sync-failed.alertmanager).
+# O alerta expira sozinho em 25 min (endsAt): a ponte le a cada 5 min, e um
+# warning ativo por >= 30 min abriria card de triagem a toa. O "RESOLVIDO" que
+# a ponte manda depois e so a expiracao do aviso, nao prova de deploy corrigido.
+notifications:
+  argocdUrl: https://argocd-k3s.vinny.dev.br
+  notifiers:
+    service.webhook.alertmanager: |
+      url: http://vmalertmanager-vmks.monitoring.svc:9093
+      headers:
+        - name: Content-Type
+          value: application/json
+  templates:
+    template.app-sync-failed-alertmanager: |
+      webhook:
+        alertmanager:
+          method: POST
+          path: /api/v2/alerts
+          body: |
+            [{"labels":{"alertname":"ArgoCDSyncFailed","severity":"warning","namespace":"{{.app.spec.destination.namespace}}","name":"{{.app.metadata.name}}","revision":"{{ with .app.status.operationState.syncResult }}{{ default "" .revision | trunc 12 }}{{ end }}"},"annotations":{"summary":"Argo CD: sync do app {{.app.metadata.name}} falhou ({{.app.status.operationState.phase}}). Sem rollback automatico.","description":{{ printf "%s | log do smoke: kubectl -n %s logs job/%s-smoke | aviso expira em 25 min" (default "" .app.status.operationState.message | trunc 400) .app.spec.destination.namespace .app.metadata.name | toJson }}},"startsAt":"{{ dateInZone "2006-01-02T15:04:05Z" (now) "UTC" }}","endsAt":"{{ dateInZone "2006-01-02T15:04:05Z" (now | dateModify "+25m") "UTC" }}","generatorURL":"{{.context.argocdUrl}}/applications/argocd/{{.app.metadata.name}}"}]
+  triggers:
+    trigger.on-sync-failed: |
+      - description: Application syncing has failed
+        oncePer: app.status.operationState?.syncResult?.revision
+        send:
+          - app-sync-failed-alertmanager
+        when: app.status.operationState != nil and app.status.operationState.phase in ['Error', 'Failed']
 configs:
   params:
     server.insecure: true
