@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -276,6 +277,16 @@ var imageUpdaterGitRepos = map[string]bool{
 	"ssh://git@github.com/Vinny1892/infra-iac.git": true,
 }
 
+// O Updater (pkg/argocd/gitcreds.go) faz SplitN("/", 2) depois de
+// `git:secret:` e le o Secret <ns>/<nome>. O nome tem de ser um nome de Secret
+// valido (DNS-1123 subdomain, ate 253), nunca vazio nem com outra barra.
+var imageUpdaterGitSecretName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+func imageUpdaterGitSecretMethod(method string) bool {
+	name, ok := strings.CutPrefix(method, "git:secret:argocd/")
+	return ok && len(name) <= 253 && imageUpdaterGitSecretName.MatchString(name)
+}
+
 func hasKustomization(dir string) bool {
 	for _, f := range kustomizationFiles {
 		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
@@ -354,8 +365,15 @@ func imageUpdaterWriteBackViolations(where string, spec, ref any, appPath string
 		return nil
 	}
 	var out []string
-	if method != "git" && method != "git:repocreds" && !strings.HasPrefix(method, "git:secret:argocd/") {
+	if method != "git" && method != "git:repocreds" && !imageUpdaterGitSecretMethod(method) {
 		out = append(out, fmt.Sprintf("%s: write-back %q; so argocd, git, git:repocreds ou git:secret:argocd/<secret>", where, method))
+	}
+	// Modo PR (v1.4.1, gitConfig.pullRequest): push num branch gerado por
+	// template e PR pela API do provedor. Fora do desenho aprovado pelo Leo
+	// (t_1c7345c3: commit direto no master pela deploy key); adotar e decisao
+	// de plataforma, com credencial e escopo proprios.
+	if dig(ref, "writeBackConfig", "gitConfig", "pullRequest") != nil || dig(spec, "writeBackConfig", "gitConfig", "pullRequest") != nil {
+		out = append(out, where+": gitConfig.pullRequest fora do desenho (commit direto no master)")
 	}
 	if repo := field("writeBackConfig", "gitConfig", "repository"); repo != "" && !imageUpdaterGitRepos[repo] {
 		out = append(out, fmt.Sprintf("%s: write-back git em %q, fora do infra-iac", where, repo))
@@ -449,18 +467,113 @@ func imageUpdaterCRViolations(d map[string]any, apps map[string]map[string]any, 
 	return out
 }
 
+// imageUpdaterDirViolations aplica as regras a tudo que o Argo CD (v3.6.6)
+// carregaria do diretorio do image-updater-config. A Application nao declara
+// spec.source.directory, entao:
+//   - a discovery (util/app/discovery) troca a fonte para Helm se algum arquivo
+//     terminar em Chart.yaml, e para Kustomize se houver kustomization.yaml,
+//     kustomization.yml ou Kustomization; ai o render deixa de ser este
+//     diretorio arquivo a arquivo (e pode puxar subdiretorios);
+//   - como Directory, o repo-server le todo arquivo `^.*\.(yaml|yml|json|jsonnet)$`
+//     (regex manifestFile, sensivel a caixa), nao so *.yaml (QA t_6f3bda82).
+//
+// Por isso e uma allowlist: o diretorio so tem README.md e CRs em .yaml, .yml
+// ou .json na raiz. Jsonnet e recusado (gera o CR em runtime, o teste nao ve o
+// resultado), subdiretorio e qualquer outro arquivo tambem.
+func imageUpdaterDirViolations(t *testing.T, dir string, apps map[string]map[string]any, root string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var out []string
+	for _, e := range entries {
+		n := e.Name()
+		switch {
+		case e.IsDir():
+			out = append(out, fmt.Sprintf("%s: subdiretorio em image-updater-config; um CR por arquivo na raiz", n))
+		case n == "README.md":
+		case strings.HasSuffix(n, "Chart.yaml") || slices.Contains(kustomizationFiles, n):
+			out = append(out, fmt.Sprintf("%s: troca a fonte de Directory para Helm/Kustomize e o teste deixa de ver o que e aplicado", n))
+		case strings.HasSuffix(n, ".yaml") || strings.HasSuffix(n, ".yml") || strings.HasSuffix(n, ".json"):
+			for _, d := range loadYAMLDocs(t, filepath.Join(dir, n)) {
+				for _, v := range imageUpdaterCRViolations(d, apps, root) {
+					out = append(out, n+": "+v)
+				}
+			}
+		default:
+			out = append(out, fmt.Sprintf("%s: so README.md e CRs .yaml/.yml/.json em image-updater-config (jsonnet nao)", n))
+		}
+	}
+	return out
+}
+
 // Todo CR do diretorio segue as regras (vazio neste PR; trava o piloto e os
 // seguintes).
 func TestImageUpdaterCRsFollowDesignRules(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(fortunaArgoDir(t), "manifests", "image-updater-config")
-	paths, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
-	require.NoError(t, err)
+	for _, v := range imageUpdaterDirViolations(t, dir, imageUpdaterTargetApps(t), repoRoot(t)) {
+		t.Error(v)
+	}
+}
+
+// Regressao do QA t_6f3bda82: o mesmo CR invalido (longhorn + docker.io) tem
+// de falhar em qualquer extensao que o Argo carrega, e nada que mude o tipo da
+// fonte ou escape da leitura estatica pode passar.
+func TestImageUpdaterDirScanCoversEveryArgoManifest(t *testing.T) {
+	t.Parallel()
 	apps := imageUpdaterTargetApps(t)
-	for _, d := range loadYAMLDocs(t, paths...) {
-		for _, v := range imageUpdaterCRViolations(d, apps, repoRoot(t)) {
-			t.Error(v)
+	root := repoRoot(t)
+	invalidYAML := "apiVersion: " + imageUpdaterCRDGroup + "/v1alpha1\nkind: ImageUpdater\nmetadata:\n  name: mut\n  namespace: argocd\n" +
+		"spec:\n  applicationRefs:\n    - namePattern: longhorn\n      images:\n        - alias: m\n          imageName: docker.io/longhornio/longhorn-manager\n"
+	invalidJSON := `{"apiVersion":"` + imageUpdaterCRDGroup + `/v1alpha1","kind":"ImageUpdater","metadata":{"name":"mut","namespace":"argocd"},` +
+		`"spec":{"applicationRefs":[{"namePattern":"longhorn","images":[{"alias":"m","imageName":"docker.io/longhornio/longhorn-manager"}]}]}}`
+	validYAML := "apiVersion: " + imageUpdaterCRDGroup + "/v1alpha1\nkind: ImageUpdater\nmetadata:\n  name: bifrost\n  namespace: argocd\n" +
+		"spec:\n  applicationRefs:\n    - namePattern: bifrost\n      images:\n        - alias: bifrost\n          imageName: ghcr.io/vinny1892/bifrost:edge\n" +
+		"          commonUpdateSettings:\n            updateStrategy: digest\n            allowTags: regexp:^edge$\n            platforms: [linux/arm64]\n"
+
+	scan := func(files map[string]string) []string {
+		dir := t.TempDir()
+		for name, content := range files {
+			p := filepath.Join(dir, name)
+			require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+			require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
 		}
+		return imageUpdaterDirViolations(t, dir, apps, root)
+	}
+
+	// Controles: o diretorio real (so README.md) e um CR valido em cada
+	// extensao passam; a regra nao recusa tudo.
+	require.Empty(t, scan(map[string]string{"README.md": "# x\n"}))
+	for _, name := range []string{"bifrost.yaml", "bifrost.yml"} {
+		require.Empty(t, scan(map[string]string{name: validYAML}), "CR valido recusado em %s", name)
+	}
+	validJSON := `{"apiVersion":"` + imageUpdaterCRDGroup + `/v1alpha1","kind":"ImageUpdater","metadata":{"name":"bifrost","namespace":"argocd"},` +
+		`"spec":{"applicationRefs":[{"namePattern":"bifrost","images":[{"alias":"bifrost","imageName":"ghcr.io/vinny1892/bifrost:edge",` +
+		`"commonUpdateSettings":{"updateStrategy":"digest","allowTags":"regexp:^edge$","platforms":["linux/arm64"]}}]}]}}`
+	require.Empty(t, scan(map[string]string{"bifrost.json": validJSON}), "CR valido recusado em .json")
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"CR invalido em .yaml", map[string]string{"mut.yaml": invalidYAML}, "mut.yaml: ImageUpdater mut: Application longhorn"},
+		{"CR invalido em .yml", map[string]string{"mut.yml": invalidYAML}, "mut.yml: ImageUpdater mut: Application longhorn"},
+		{"CR invalido em .json", map[string]string{"mut.json": invalidJSON}, "mut.json: ImageUpdater mut: Application longhorn"},
+		{"imagem de terceiro em .yml", map[string]string{"mut.yml": invalidYAML}, "fora de ghcr.io/vinny1892/"},
+		{"oculto .yml", map[string]string{".mut.yml": invalidYAML}, ".mut.yml: ImageUpdater mut"},
+		{"jsonnet", map[string]string{"mut.jsonnet": "{}"}, "mut.jsonnet: so README.md"},
+		{"kustomization.yaml", map[string]string{"kustomization.yaml": "resources: [sub/mut.yaml]\n", "sub/mut.yaml": invalidYAML}, "kustomization.yaml: troca a fonte"},
+		{"kustomization.yml", map[string]string{"kustomization.yml": "resources: []\n"}, "kustomization.yml: troca a fonte"},
+		{"Kustomization", map[string]string{"Kustomization": "resources: []\n"}, "Kustomization: troca a fonte"},
+		{"Chart.yaml", map[string]string{"Chart.yaml": "apiVersion: v2\nname: x\nversion: 0.1.0\n"}, "Chart.yaml: troca a fonte"},
+		{"sufixo Chart.yaml", map[string]string{"meuChart.yaml": "apiVersion: v2\nname: x\nversion: 0.1.0\n"}, "meuChart.yaml: troca a fonte"},
+		{"subdiretorio", map[string]string{"sub/mut.yaml": invalidYAML}, "sub: subdiretorio"},
+		{"extensao fora da allowlist", map[string]string{"mut.YAML": invalidYAML}, "mut.YAML: so README.md"},
+	} {
+		v := scan(tc.files)
+		require.NotEmpty(t, v, "mutacao sobreviveu: %s", tc.name)
+		require.Contains(t, strings.Join(v, "\n"), tc.want, "%s: motivo errado", tc.name)
 	}
 }
 
@@ -584,12 +697,17 @@ func TestImageUpdaterCRScopeRejectsPlatformTargets(t *testing.T) {
 		return map[string]any{"method": method, "gitConfig": g}
 	}
 	ssh := "git@github.com:Vinny1892/infra-iac.git"
+	withPR := func(wb map[string]any) map[string]any {
+		wb["gitConfig"].(map[string]any)["pullRequest"] = map[string]any{"github": map[string]any{}}
+		return wb
+	}
 	for _, tc := range []struct {
 		name, level string
 		wb          map[string]any
 	}{
 		{"kustomization no spec", "spec", git("git", "", "master", "kustomization")},
 		{"kustomization no ref", "ref", git("git:secret:argocd/image-updater-deploy-key", ssh, "master", "kustomization")},
+		{"secret com ponto (DNS subdomain)", "ref", git("git:secret:argocd/deploy.key-1", ssh, "master", "kustomization")},
 		{"kustomization:. ", "ref", git("git", infraIacRepo, "master", "kustomization:.")},
 		{"kustomization absoluto no proprio path", "ref", git("git", "", "master", "kustomization:/"+pilotoPath)},
 		{"alvo default (.argocd-source no path da app)", "ref", git("git:repocreds", "", "master", "")},
@@ -613,6 +731,13 @@ func TestImageUpdaterCRScopeRejectsPlatformTargets(t *testing.T) {
 		{"branch base:write", "ref", "want master", git("git", "", "master:image-updater", "kustomization")},
 		{"sem branch", "spec", "want master", git("git", "", "", "kustomization")},
 		{"secret fora de argocd", "ref", "so argocd, git", git("git:secret:kube-system/x", "", "master", "kustomization")},
+		{"secret de nome vazio", "ref", "so argocd, git", git("git:secret:argocd/", "", "master", "kustomization")},
+		{"secret com barra extra", "ref", "so argocd, git", git("git:secret:argocd/a/b", "", "master", "kustomization")},
+		{"secret maiusculo", "spec", "so argocd, git", git("git:secret:argocd/Deploy-Key", "", "master", "kustomization")},
+		{"secret com hifen na ponta", "ref", "so argocd, git", git("git:secret:argocd/deploy-", "", "master", "kustomization")},
+		{"secret longo demais", "ref", "so argocd, git", git("git:secret:argocd/"+strings.Repeat("a", 254), "", "master", "kustomization")},
+		{"pullRequest no ref", "ref", "gitConfig.pullRequest", withPR(git("git", "", "master", "kustomization"))},
+		{"pullRequest no spec", "spec", "gitConfig.pullRequest", withPR(git("git:secret:argocd/image-updater-deploy-key", ssh, "master", "kustomization"))},
 		{"gitConfig sem method git", "ref", "gitConfig sem method git", map[string]any{"method": "argocd", "gitConfig": map[string]any{"branch": "main"}}},
 	} {
 		v := imageUpdaterCRViolations(gitCR(tc.level, tc.wb), apps, tmp)
