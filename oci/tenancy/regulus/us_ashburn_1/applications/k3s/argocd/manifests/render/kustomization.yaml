@@ -1,0 +1,28 @@
+# render-server como Kustomize (t_741646b3): o Argo CD Image Updater
+# (ImageUpdater "render" em manifests/image-updater-config/render.yaml) so
+# escreve em fonte Kustomize.
+#
+# - images[]: o UNICO lugar da versao viva. Estrategia semver `~0.3` com
+#   allowTags so X.Y.Z (ignora `0.3` e `sha-*`), linux/arm64. O Updater faz
+#   commit direto no master trocando so esta entrada (write-back
+#   `kustomization`, autor argocd-image-updater). Na estrategia semver ele grava
+#   so o tag (`newTag: 0.3.N`, sem digest): tags X.Y.Z sao imutaveis por
+#   convencao do repo render-worker.
+# - Minor novo (0.4) NAO sai sozinho: em 0.x o minor traz migracao de SQLite.
+#   E um PR de trilha rapida que muda o tag do deployment.yaml, esta entrada e
+#   a restricao do CR juntos, com snapshot Longhorn antes (runbook do render).
+# - Deploy manual continua possivel: PR trocando newTag/digest aqui (pause o
+#   Updater no mesmo PR se for rollback, senao ele volta ao ultimo 0.3.x).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - external-secret.yaml
+  - ingress.yaml
+  - middleware-redirect-https.yaml
+  - networkpolicy.yaml
+  - pvc.yaml
+images:
+  - name: ghcr.io/vinny1892/render-server
+    newTag: 0.3.9
+    digest: sha256:0b9679270a8170572e000068680f9a7b2f96f92941555a59fa0abc43026fba05

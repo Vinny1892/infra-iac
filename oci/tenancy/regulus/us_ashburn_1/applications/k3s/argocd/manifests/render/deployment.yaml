@@ -39,7 +39,11 @@ spec:
           # Release v0.3.9: GET /api/v1/backup/status (t_87b9f265). Manifesto so
           # linux/arm64 (os dois nos sao arm64; build manual, CI sem billing).
           # Migracao 4 e aditiva: rollback = revert do PR (0.2.0 ignora a tabela).
-          image: ghcr.io/vinny1892/render-server:0.3.9@sha256:0b9679270a8170572e000068680f9a7b2f96f92941555a59fa0abc43026fba05
+          # Versao viva: SO em kustomization.yaml (images[]), onde o Argo CD
+          # Image Updater grava o patch do minor 0.3 (t_741646b3). Aqui fica so
+          # o minor vivo; bump de minor muda este tag, o kustomization e o CR
+          # manifests/image-updater-config/render.yaml no mesmo PR.
+          image: ghcr.io/vinny1892/render-server:0.3
           args:
             - serve
           ports:
