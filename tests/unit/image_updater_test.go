@@ -338,8 +338,10 @@ func TestImageUpdaterGhcrExternalSecretHasNoPlaintext(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, paths)
 	docs := loadYAMLDocs(t, paths...)
-	require.Len(t, docs, 1, "so o ExternalSecret do ghcr")
-	es := docs[0]
+	// ghcr (leitura) + git (write-back, t_2e5798aa; coberto em image_updater_git_test.go).
+	require.Len(t, docs, 2, "so os ExternalSecrets do ghcr e do write-back git")
+	es := findDoc(docs, "ExternalSecret", imageUpdaterGhcrSecret)
+	require.NotNil(t, es, "ExternalSecret %s", imageUpdaterGhcrSecret)
 	require.Equal(t, "ExternalSecret", es["kind"])
 	require.Equal(t, imageUpdaterGhcrSecret, dig(es, "metadata", "name"))
 	require.Equal(t, "argocd", dig(es, "metadata", "namespace"))
