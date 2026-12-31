@@ -36,10 +36,10 @@ spec:
           type: RuntimeDefault
       containers:
         - name: render-server
-          # Index multi-arch (amd64+arm64) do release v0.2.0. O worker v0.3.4+
-          # exige servidor 0.2.0+ (t_4793a238). Rollback: revert do PR + snapshot
-          # Longhorn pre-0.2.0-20261230 do PVC render-data.
-          image: ghcr.io/vinny1892/render-server:0.2.0@sha256:b985a1d4b92fb2ca6e524635ed894807e7ca156f34c793faf3cea52b31ba6383
+          # Release v0.3.9: GET /api/v1/backup/status (t_87b9f265). Manifesto so
+          # linux/arm64 (os dois nos sao arm64; build manual, CI sem billing).
+          # Migracao 4 e aditiva: rollback = revert do PR (0.2.0 ignora a tabela).
+          image: ghcr.io/vinny1892/render-server:0.3.9@sha256:0b9679270a8170572e000068680f9a7b2f96f92941555a59fa0abc43026fba05
           args:
             - serve
           ports:
