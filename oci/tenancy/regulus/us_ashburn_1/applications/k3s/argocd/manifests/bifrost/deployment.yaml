@@ -50,7 +50,7 @@ spec:
         - name: bifrost
           # :edge e mutavel; o que vale e o digest do index multi-arch
           # (linux/amd64 + linux/arm64), pull anonimo conferido em 30/12 (t_39fdbea1).
-          image: ghcr.io/vinny1892/bifrost:edge@sha256:a72dfc767c8b730b6cab351f00bcc0277f0d5a8c70a307a058facda9c7bc6dba
+          image: ghcr.io/vinny1892/bifrost:edge@sha256:b43cfce8e6c59a6404579d38b443bf3e3ba003508761ce5bf98bc709a6f75a17
           ports:
             - name: http
               containerPort: 8080
