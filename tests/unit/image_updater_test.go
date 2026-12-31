@@ -5,6 +5,7 @@ package unit
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -231,58 +232,441 @@ func TestOCIImageUpdaterConfigProjectOnlyAllowsImageUpdater(t *testing.T) {
 	}
 }
 
-// Regras de todo CR ImageUpdater (vazio neste PR; trava o piloto e os
-// seguintes): namePattern exato (glob pegaria Application de plataforma),
-// allowTags com prefixo `regexp:` (sem ele o Updater trata o valor como nome
-// literal), write-back argocd, plataforma linux/arm64 e nada de `latest`.
-func TestImageUpdaterCRsFollowDesignRules(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join(fortunaArgoDir(t), "manifests", "image-updater-config")
-	paths, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+// Escopo dos CRs (QA t_6bdf4f49, follow-up t_1c7345c3). A v1.4.1 aceita
+// Application Helm e grava spec.source.helm.parameters, e a Role do Updater
+// tem patch em toda Application de argocd. "Plataforma fora por construcao"
+// (decisao 5 do desenho) so vale se o teste recusar alvo de plataforma: o
+// formato do namePattern nao basta, `longhorn` e um nome exato valido.
+//
+// Allowlist explicita de projects que um CR pode mirar. Incluir um project
+// aqui e mudanca de plataforma (trilha platform), nunca parte do PR de uma app.
+var imageUpdaterWorkloadProjects = map[string]bool{"oci-workloads": true}
+
+// So imagem nossa: o registries.conf so tem credencial do ghcr, e imagem de
+// terceiro sobe na cadencia de quem publica, nao na nossa.
+const imageUpdaterImagePrefix = "ghcr.io/vinny1892/"
+
+// Nomes que o Argo CD reconhece como fonte Kustomize.
+var kustomizationFiles = []string{"kustomization.yaml", "kustomization.yml", "Kustomization"}
+
+// imageUpdaterTargetApps indexa por nome as Applications de apps/*.yaml (o
+// root k3s-oci-apps fica em root-app.yaml e, de proposito, nao entra).
+func imageUpdaterTargetApps(t *testing.T) map[string]map[string]any {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(fortunaArgoDir(t), "apps", "*.yaml"))
 	require.NoError(t, err)
+	apps := map[string]map[string]any{}
+	for _, d := range loadYAMLDocs(t, paths...) {
+		if d["kind"] != "Application" {
+			continue
+		}
+		name, _ := dig(d, "metadata", "name").(string)
+		_, dup := apps[name]
+		require.False(t, dup, "Application %s duplicada em apps/", name)
+		apps[name] = d
+	}
+	return apps
+}
+
+// Remotes aceitos para write-back git: so este repo (HTTPS do Argo ou SSH da
+// deploy key dedicada).
+var imageUpdaterGitRepos = map[string]bool{
+	infraIacRepo:                                   true,
+	"git@github.com:Vinny1892/infra-iac.git":       true,
+	"ssh://git@github.com/Vinny1892/infra-iac.git": true,
+}
+
+func hasKustomization(dir string) bool {
+	for _, f := range kustomizationFiles {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// imageUpdaterTargetViolations diz por que a Application `name` nao pode ser
+// alvo de um CR: tem de existir em apps/, estar num project de workload e ser
+// Kustomize deste repo (fonte unica, sem chart/helm/plugin/directory, com
+// kustomization no path). root = raiz do repo, para achar o kustomization.
+func imageUpdaterTargetViolations(name string, apps map[string]map[string]any, root string) []string {
+	_, v := imageUpdaterTarget(name, apps, root)
+	return v
+}
+
+// imageUpdaterTarget devolve tambem o spec.source.path da Application, que e o
+// unico diretorio onde o write-back git pode escrever.
+func imageUpdaterTarget(name string, apps map[string]map[string]any, root string) (string, []string) {
+	app, ok := apps[name]
+	if !ok {
+		return "", []string{"Application " + name + " nao existe em apps/*.yaml"}
+	}
+	var out []string
+	if p, _ := dig(app, "spec", "project").(string); !imageUpdaterWorkloadProjects[p] {
+		out = append(out, "Application "+name+" esta no project "+p+", fora da allowlist de workload")
+	}
+	if dig(app, "spec", "sources") != nil {
+		out = append(out, "Application "+name+" usa spec.sources (multi-source); o alvo tem de ser Kustomize de fonte unica")
+	}
+	src, _ := dig(app, "spec", "source").(map[string]any)
+	if src == nil {
+		return "", append(out, "Application "+name+" sem spec.source")
+	}
+	for _, k := range []string{"chart", "helm", "plugin", "directory"} {
+		if _, has := src[k]; has {
+			out = append(out, "Application "+name+": spec.source."+k+" presente; o alvo tem de ser Kustomize, nunca Helm")
+		}
+	}
+	if src["repoURL"] != infraIacRepo {
+		out = append(out, "Application "+name+": repoURL fora do infra-iac")
+	}
+	path, _ := src["path"].(string)
+	if path == "" || strings.Contains(path, "..") || strings.HasPrefix(path, "/") {
+		return "", append(out, "Application "+name+": spec.source.path invalido")
+	}
+	if !hasKustomization(filepath.Join(root, filepath.FromSlash(path))) {
+		out = append(out, "Application "+name+": "+path+" sem kustomization.yaml; o write-back so e seguro em fonte Kustomize")
+	}
+	return path, out
+}
+
+// imageUpdaterWriteBackViolations: o write-back efetivo de um applicationRef
+// (o do ref sobrepoe o do spec, campo a campo) so pode ser `argocd` ou git
+// neste repo, no master, escrevendo no kustomization da PROPRIA app. Nunca
+// helmvalues, nunca outro diretorio: a deploy key tem bypass do ruleset do
+// master, entao o teste e a unica coisa entre um CR e um commit em manifest
+// de plataforma. Alvos do Updater (pkg/argocd/git.go): vazio ou
+// `kustomization` = path da app; `kustomization:<p>` relativo ao path da app,
+// ou a raiz do repo se <p> comeca com `/`.
+func imageUpdaterWriteBackViolations(where string, spec, ref any, appPath string) []string {
+	field := func(path ...any) string {
+		if v, ok := dig(ref, path...).(string); ok && v != "" {
+			return v
+		}
+		v, _ := dig(spec, path...).(string)
+		return v
+	}
+	method := field("writeBackConfig", "method")
+	if method == "" || method == "argocd" {
+		if dig(ref, "writeBackConfig", "gitConfig") != nil || dig(spec, "writeBackConfig", "gitConfig") != nil {
+			return []string{where + ": gitConfig sem method git"}
+		}
+		return nil
+	}
+	var out []string
+	if method != "git" && method != "git:repocreds" && !strings.HasPrefix(method, "git:secret:argocd/") {
+		out = append(out, fmt.Sprintf("%s: write-back %q; so argocd, git, git:repocreds ou git:secret:argocd/<secret>", where, method))
+	}
+	if repo := field("writeBackConfig", "gitConfig", "repository"); repo != "" && !imageUpdaterGitRepos[repo] {
+		out = append(out, fmt.Sprintf("%s: write-back git em %q, fora do infra-iac", where, repo))
+	}
+	if b := field("writeBackConfig", "gitConfig", "branch"); b != "master" {
+		out = append(out, fmt.Sprintf("%s: write-back git no branch %q, want master", where, b))
+	}
+	target := field("writeBackConfig", "gitConfig", "writeBackTarget")
+	if target != "" && target != "kustomization" && !strings.HasPrefix(target, "kustomization:") {
+		return append(out, fmt.Sprintf("%s: writeBackTarget %q; so o kustomization da propria app", where, target))
+	}
+	if appPath == "" {
+		return out // alvo invalido ja reportado
+	}
+	dir := appPath
+	if p := strings.TrimPrefix(strings.TrimPrefix(target, "kustomization"), ":"); p != "" {
+		if strings.HasPrefix(p, "/") {
+			dir = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "/")
+		} else {
+			dir = filepath.ToSlash(filepath.Clean(filepath.Join(appPath, p)))
+		}
+	}
+	if dir != appPath {
+		out = append(out, fmt.Sprintf("%s: writeBackTarget %q escreve em %s, fora de %s (path da app)", where, target, dir, appPath))
+	}
+	return out
+}
+
+// imageUpdaterCRViolations aplica as regras de desenho a um CR: namePattern
+// exato (glob pegaria Application de plataforma) e com alvo de workload
+// Kustomize, imagens so do ghcr.io/vinny1892/, allowTags com prefixo
+// `regexp:` (sem ele o Updater trata o valor como nome literal), write-back
+// argocd ou git restrito ao kustomization da propria app, plataforma
+// linux/arm64 e nada de `latest`.
+func imageUpdaterCRViolations(d map[string]any, apps map[string]map[string]any, root string) []string {
+	var out []string
+	errf := func(format string, a ...any) { out = append(out, fmt.Sprintf(format, a...)) }
 	exact := regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	checkSettings := func(where string, s any) {
 		if s == nil {
 			return
 		}
 		if at, ok := dig(s, "allowTags").(string); ok && !strings.HasPrefix(at, "regexp:") {
-			t.Errorf("%s: allowTags %q sem prefixo regexp:", where, at)
+			errf("%s: allowTags %q sem prefixo regexp:", where, at)
 		}
 		if p, ok := dig(s, "platforms").([]any); ok && !(len(p) == 1 && p[0] == "linux/arm64") {
-			t.Errorf("%s: platforms = %v, want [linux/arm64]", where, p)
+			errf("%s: platforms = %v, want [linux/arm64]", where, p)
 		}
 	}
+	if d["kind"] != "ImageUpdater" {
+		errf("kind %v, want ImageUpdater", d["kind"])
+	}
+	name, _ := dig(d, "metadata", "name").(string)
+	checkSettings("ImageUpdater "+name, dig(d, "spec", "commonUpdateSettings"))
+	refs, _ := dig(d, "spec", "applicationRefs").([]any)
+	if len(refs) == 0 {
+		errf("ImageUpdater %v sem applicationRefs", name)
+	}
+	for _, ref := range refs {
+		np, _ := dig(ref, "namePattern").(string)
+		appPath := ""
+		if !exact.MatchString(np) {
+			errf("ImageUpdater %v: namePattern %q nao e um nome exato de Application", name, np)
+		} else {
+			var vs []string
+			appPath, vs = imageUpdaterTarget(np, apps, root)
+			for _, v := range vs {
+				errf("ImageUpdater %v: %s", name, v)
+			}
+		}
+		out = append(out, imageUpdaterWriteBackViolations(fmt.Sprintf("ImageUpdater %v/%s", name, np), dig(d, "spec"), ref, appPath)...)
+		if dig(ref, "useAnnotations") == true {
+			errf("ImageUpdater %v/%s: useAnnotations e legado", name, np)
+		}
+		checkSettings(np, dig(ref, "commonUpdateSettings"))
+		imgs, _ := dig(ref, "images").([]any)
+		if len(imgs) == 0 {
+			errf("ImageUpdater %v/%s sem images", name, np)
+		}
+		for _, img := range imgs {
+			in, _ := dig(img, "imageName").(string)
+			if !strings.HasPrefix(in, imageUpdaterImagePrefix) || len(in) == len(imageUpdaterImagePrefix) {
+				errf("%s: imageName %q fora de %s", np, in, imageUpdaterImagePrefix)
+			}
+			if strings.HasSuffix(in, ":latest") {
+				errf("%s: imagem %q em latest", np, in)
+			}
+			checkSettings(np+" "+in, dig(img, "commonUpdateSettings"))
+		}
+	}
+	return out
+}
+
+// Todo CR do diretorio segue as regras (vazio neste PR; trava o piloto e os
+// seguintes).
+func TestImageUpdaterCRsFollowDesignRules(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(fortunaArgoDir(t), "manifests", "image-updater-config")
+	paths, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	require.NoError(t, err)
+	apps := imageUpdaterTargetApps(t)
 	for _, d := range loadYAMLDocs(t, paths...) {
-		require.Equal(t, "ImageUpdater", d["kind"])
-		name, _ := dig(d, "metadata", "name").(string)
-		if m := dig(d, "spec", "writeBackConfig", "method"); m != nil && m != "argocd" {
-			t.Errorf("ImageUpdater %v: writeBackConfig.method = %v, want argocd", name, m)
-		}
-		checkSettings("ImageUpdater "+name, dig(d, "spec", "commonUpdateSettings"))
-		refs, _ := dig(d, "spec", "applicationRefs").([]any)
-		require.NotEmpty(t, refs, "ImageUpdater %v sem applicationRefs", name)
-		for _, ref := range refs {
-			np, _ := dig(ref, "namePattern").(string)
-			if !exact.MatchString(np) {
-				t.Errorf("ImageUpdater %v: namePattern %q nao e um nome exato de Application", name, np)
-			}
-			if m := dig(ref, "writeBackConfig", "method"); m != nil && m != "argocd" {
-				t.Errorf("ImageUpdater %v/%s: write-back %v, want argocd", name, np, m)
-			}
-			if dig(ref, "useAnnotations") == true {
-				t.Errorf("ImageUpdater %v/%s: useAnnotations e legado", name, np)
-			}
-			checkSettings(np, dig(ref, "commonUpdateSettings"))
-			imgs, _ := dig(ref, "images").([]any)
-			for _, img := range imgs {
-				in, _ := dig(img, "imageName").(string)
-				if strings.HasSuffix(in, ":latest") {
-					t.Errorf("%s: imagem %q em latest", np, in)
-				}
-				checkSettings(np+" "+in, dig(img, "commonUpdateSettings"))
-			}
+		for _, v := range imageUpdaterCRViolations(d, apps, repoRoot(t)) {
+			t.Error(v)
 		}
 	}
+}
+
+// As mutacoes que sobreviveram ao QA de #147 (namePattern de plataforma, nome
+// inexistente, imagem de terceiro) morrem aqui para sempre, contra as
+// Applications reais do repo. O caso valido usa uma Application sintetica
+// com kustomization num diretorio temporario, para provar que a regra nao
+// recusa tudo.
+func TestImageUpdaterCRScopeRejectsPlatformTargets(t *testing.T) {
+	t.Parallel()
+	apps := imageUpdaterTargetApps(t)
+	root := repoRoot(t)
+
+	// Toda Application real fora de oci-workloads e invalida como alvo.
+	var platform []string
+	for name, app := range apps {
+		if !imageUpdaterWorkloadProjects[dig(app, "spec", "project").(string)] {
+			platform = append(platform, name)
+		}
+	}
+	sort.Strings(platform)
+	require.Subset(t, platform, []string{"argocd", "argocd-image-updater", "cert-manager", "image-updater-config", "longhorn", "traefik"})
+	for _, name := range platform {
+		require.NotEmpty(t, imageUpdaterTargetViolations(name, apps, root), "Application de plataforma %s aceita como alvo", name)
+	}
+
+	// Sandbox: os apps reais + workloads sinteticos num repo temporario.
+	tmp := t.TempDir()
+	mkApp := func(name, project string, src map[string]any, kustomization bool) {
+		path := "apps-sinteticas/" + name
+		require.NoError(t, os.MkdirAll(filepath.Join(tmp, path), 0o755))
+		if kustomization {
+			require.NoError(t, os.WriteFile(filepath.Join(tmp, path, "kustomization.yaml"), []byte("resources: []\n"), 0o644))
+		}
+		s := map[string]any{"repoURL": infraIacRepo, "targetRevision": "master", "path": path}
+		for k, v := range src {
+			s[k] = v
+		}
+		apps[name] = map[string]any{"kind": "Application", "metadata": map[string]any{"name": name},
+			"spec": map[string]any{"project": project, "source": s}}
+	}
+	sandbox := map[string]map[string]any{}
+	for k, v := range apps {
+		sandbox[k] = v
+	}
+	apps = sandbox
+	mkApp("piloto", "oci-workloads", nil, true)
+	mkApp("sem-kustomization", "oci-workloads", nil, false)
+	mkApp("workload-helm", "oci-workloads", map[string]any{"helm": map[string]any{"valueFiles": []any{"v.yaml"}}}, true)
+	mkApp("workload-chart", "oci-workloads", map[string]any{"chart": "x"}, true)
+	mkApp("workload-plataforma", "oci-storage", nil, true)
+
+	cr := func(namePattern, imageName string) map[string]any {
+		return map[string]any{
+			"apiVersion": imageUpdaterCRDGroup + "/v1alpha1",
+			"kind":       "ImageUpdater",
+			"metadata":   map[string]any{"name": "x", "namespace": "argocd"},
+			"spec": map[string]any{"applicationRefs": []any{map[string]any{
+				"namePattern": namePattern,
+				"images": []any{map[string]any{
+					"alias":     "app",
+					"imageName": imageName,
+					"commonUpdateSettings": map[string]any{
+						"updateStrategy": "digest", "allowTags": "regexp:^edge$", "platforms": []any{"linux/arm64"},
+					},
+				}},
+			}}},
+		}
+	}
+	ok := "ghcr.io/vinny1892/piloto:edge"
+	require.Empty(t, imageUpdaterCRViolations(cr("piloto", ok), apps, tmp), "CR valido recusado")
+
+	for _, tc := range []struct{ name, namePattern, imageName, want string }{
+		{"longhorn (Helm, oci-storage)", "longhorn", "docker.io/longhornio/longhorn-manager", "oci-storage"},
+		{"argocd (Helm, oci-argocd)", "argocd", ok, "oci-argocd"},
+		{"cert-manager", "cert-manager", ok, "fora da allowlist"},
+		{"o proprio Updater", "argocd-image-updater", ok, "fora da allowlist"},
+		{"root k3s-oci-apps", "k3s-oci-apps", ok, "nao existe"},
+		{"nome inexistente", "nao-existe", ok, "nao existe"},
+		{"glob", "pil*", ok, "nome exato"},
+		{"vazio", "", ok, "nome exato"},
+		{"workload sem kustomization", "sem-kustomization", ok, "sem kustomization"},
+		{"workload Helm", "workload-helm", ok, "spec.source.helm"},
+		{"workload chart", "workload-chart", ok, "spec.source.chart"},
+		{"project de plataforma", "workload-plataforma", ok, "oci-storage"},
+		{"imagem docker.io", "piloto", "docker.io/library/nginx", "fora de ghcr.io/vinny1892/"},
+		{"imagem de outro dono no ghcr", "piloto", "ghcr.io/argoproj/argocd", "fora de ghcr.io/vinny1892/"},
+		{"prefixo maiusculo", "piloto", "ghcr.io/Vinny1892/piloto", "fora de ghcr.io/vinny1892/"},
+		{"imagem vazia", "piloto", "", "fora de ghcr.io/vinny1892/"},
+	} {
+		v := imageUpdaterCRViolations(cr(tc.namePattern, tc.imageName), apps, tmp)
+		require.NotEmpty(t, v, "mutacao sobreviveu: %s", tc.name)
+		require.Contains(t, strings.Join(v, "\n"), tc.want, "%s: motivo errado", tc.name)
+	}
+
+	noImages := cr("piloto", ok)
+	delete(dig(noImages, "spec", "applicationRefs", 0).(map[string]any), "images")
+	require.NotEmpty(t, imageUpdaterCRViolations(noImages, apps, tmp), "CR sem images aceito")
+
+	// Write-back git (decisao do Leo em t_1c7345c3: commit no master com a
+	// deploy key, que tem bypass do ruleset). So pode escrever no
+	// kustomization da propria app.
+	pilotoPath := "apps-sinteticas/piloto"
+	gitCR := func(level string, wb map[string]any) map[string]any {
+		c := cr("piloto", ok)
+		if level == "spec" {
+			c["spec"].(map[string]any)["writeBackConfig"] = wb
+		} else {
+			dig(c, "spec", "applicationRefs", 0).(map[string]any)["writeBackConfig"] = wb
+		}
+		return c
+	}
+	git := func(method, repo, branch, target string) map[string]any {
+		g := map[string]any{"branch": branch}
+		if repo != "" {
+			g["repository"] = repo
+		}
+		if target != "" {
+			g["writeBackTarget"] = target
+		}
+		return map[string]any{"method": method, "gitConfig": g}
+	}
+	ssh := "git@github.com:Vinny1892/infra-iac.git"
+	for _, tc := range []struct {
+		name, level string
+		wb          map[string]any
+	}{
+		{"kustomization no spec", "spec", git("git", "", "master", "kustomization")},
+		{"kustomization no ref", "ref", git("git:secret:argocd/image-updater-deploy-key", ssh, "master", "kustomization")},
+		{"kustomization:. ", "ref", git("git", infraIacRepo, "master", "kustomization:.")},
+		{"kustomization absoluto no proprio path", "ref", git("git", "", "master", "kustomization:/"+pilotoPath)},
+		{"alvo default (.argocd-source no path da app)", "ref", git("git:repocreds", "", "master", "")},
+		{"argocd explicito", "ref", map[string]any{"method": "argocd"}},
+	} {
+		require.Empty(t, imageUpdaterCRViolations(gitCR(tc.level, tc.wb), apps, tmp), "write-back valido recusado: %s", tc.name)
+	}
+	longhornValues := "oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/values"
+	for _, tc := range []struct {
+		name, level, want string
+		wb                map[string]any
+	}{
+		{"kustomization:.. (sobe de diretorio)", "ref", "fora de " + pilotoPath, git("git", "", "master", "kustomization:..")},
+		{"kustomization de outra app", "ref", "fora de " + pilotoPath, git("git", "", "master", "kustomization:../sem-kustomization")},
+		{"kustomization absoluto de plataforma", "spec", "fora de " + pilotoPath, git("git", "", "master", "kustomization:/oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/argocd")},
+		{"helmvalues", "ref", "so o kustomization", git("git", "", "master", "helmvalues:/"+longhornValues+"/longhorn.yaml")},
+		{"arquivo arbitrario", "ref", "so o kustomization", git("git", "", "master", "/"+longhornValues+"/argocd.yaml")},
+		{"prefixo kustomization sem dois-pontos", "ref", "so o kustomization", git("git", "", "master", "kustomizationx")},
+		{"outro repo", "ref", "fora do infra-iac", git("git", "https://github.com/Vinny1892/bifrost.git", "master", "kustomization")},
+		{"outro branch", "ref", "want master", git("git", "", "main", "kustomization")},
+		{"branch base:write", "ref", "want master", git("git", "", "master:image-updater", "kustomization")},
+		{"sem branch", "spec", "want master", git("git", "", "", "kustomization")},
+		{"secret fora de argocd", "ref", "so argocd, git", git("git:secret:kube-system/x", "", "master", "kustomization")},
+		{"gitConfig sem method git", "ref", "gitConfig sem method git", map[string]any{"method": "argocd", "gitConfig": map[string]any{"branch": "main"}}},
+	} {
+		v := imageUpdaterCRViolations(gitCR(tc.level, tc.wb), apps, tmp)
+		require.NotEmpty(t, v, "mutacao de write-back sobreviveu: %s", tc.name)
+		require.Contains(t, strings.Join(v, "\n"), tc.want, "%s: motivo errado", tc.name)
+	}
+	// O ref sobrepoe o spec campo a campo: spec ruim + ref bom e valido,
+	// spec bom + ref ruim nao.
+	mixed := gitCR("spec", git("git", "", "main", "kustomization"))
+	dig(mixed, "spec", "applicationRefs", 0).(map[string]any)["writeBackConfig"] = map[string]any{"gitConfig": map[string]any{"branch": "master"}}
+	require.Empty(t, imageUpdaterCRViolations(mixed, apps, tmp))
+	mixed = gitCR("spec", git("git", "", "master", "kustomization"))
+	dig(mixed, "spec", "applicationRefs", 0).(map[string]any)["writeBackConfig"] = map[string]any{"gitConfig": map[string]any{"writeBackTarget": "kustomization:/"}}
+	require.NotEmpty(t, imageUpdaterCRViolations(mixed, apps, tmp))
+}
+
+// O piloto real (bifrost, Kustomize desde o #146) cabe nas regras: prova que a
+// trava nao bloqueia o caminho aprovado pelo Leo (write-back git no
+// kustomization do bifrost, no master).
+func TestImageUpdaterCRScopeAcceptsBifrostPilot(t *testing.T) {
+	t.Parallel()
+	apps := imageUpdaterTargetApps(t)
+	pilot := map[string]any{
+		"kind":     "ImageUpdater",
+		"metadata": map[string]any{"name": "bifrost", "namespace": "argocd"},
+		"spec": map[string]any{
+			"writeBackConfig": map[string]any{
+				"method":    "git:secret:argocd/image-updater-deploy-key",
+				"gitConfig": map[string]any{"repository": "git@github.com:Vinny1892/infra-iac.git", "branch": "master", "writeBackTarget": "kustomization"},
+			},
+			"applicationRefs": []any{map[string]any{
+				"namePattern": "bifrost",
+				"images": []any{map[string]any{
+					"alias": "bifrost", "imageName": "ghcr.io/vinny1892/bifrost:edge",
+					"commonUpdateSettings": map[string]any{"updateStrategy": "digest", "allowTags": "regexp:^edge$", "platforms": []any{"linux/arm64"}},
+				}},
+			}},
+		},
+	}
+	require.Empty(t, imageUpdaterCRViolations(pilot, apps, repoRoot(t)))
+}
+
+// Com createClusterRoles=false o Updater so tem Role em argocd. Qualquer
+// watch.namespaces (o chart vira a chave plana do configmap
+// `argocd-image-updater-config` em env do controller) faz ele listar CRs e
+// Applications fora de argocd sem permissao: crashloop. Mutacao 21 do QA.
+func TestImageUpdaterWatchesOnlyItsNamespace(t *testing.T) {
+	t.Parallel()
+	values := imageUpdaterValues(t)
+	raw, err := yaml.Marshal(values)
+	require.NoError(t, err)
+	require.NotRegexp(t, `(?i)watch[._-]?namespaces|WATCH_NAMESPACES`, string(raw),
+		"watch.namespaces exige ClusterRole; com createClusterRoles=false o controller entra em crashloop")
+	require.Equal(t, false, dig(values, "createClusterRoles"))
 }
 
 // O root ignora o override que o write-back argocd grava e respeita isso no

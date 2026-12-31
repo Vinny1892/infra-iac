@@ -62,9 +62,13 @@ O Secret vem do ExternalSecret `ghcr-image-updater`, que lê `Lab-IAC/Github/cre
 Um arquivo por app em `manifests/image-updater-config/<app>.yaml`. Regras travadas por `TestImageUpdaterCRsFollowDesignRules`:
 
 - `namePattern` com o nome **exato** da Application, sem glob.
+- **Escopo (t_1c7345c3):** o alvo tem de existir em `apps/*.yaml`, estar num project da allowlist de workload (`imageUpdaterWorkloadProjects`, hoje só `oci-workloads`) e ser Kustomize deste repo (fonte única, sem `chart`/`helm`/`plugin`/`directory`, com `kustomization.yaml` no path). O root `k3s-oci-apps` e toda app de plataforma ficam de fora. Ampliar a allowlist é PR de plataforma. Mutações travadas em `TestImageUpdaterCRScopeRejectsPlatformTargets`.
+- `imageName` sempre em `ghcr.io/vinny1892/`.
 - `allowTags` sempre com o prefixo `regexp:`.
 - `platforms: [linux/arm64]`.
-- Write-back `argocd` (o padrão), sem `useAnnotations` (legado) e sem `latest`.
+- Write-back `argocd`, ou `git`/`git:repocreds`/`git:secret:argocd/<secret>` só no infra-iac, branch `master`, com `writeBackTarget` vazio, `kustomization` ou `kustomization:<p>` que resolva para o **path da própria app** (semântica do `parseKustomizeBase` da v1.4.1: relativo ao path da app, `/` = raiz do repo). Nunca `helmvalues:` nem arquivo arbitrário: a deploy key tem bypass do ruleset do master, e este teste é o que impede um CR de commitar em manifest de plataforma.
+- Sem `useAnnotations` (legado) e sem `latest`.
+- `config.watch.namespaces` proibido nos values (`TestImageUpdaterWatchesOnlyItsNamespace`): com `createClusterRoles: false` o controller entraria em crashloop.
 
 | App | Estratégia | Observações |
 |---|---|---|
