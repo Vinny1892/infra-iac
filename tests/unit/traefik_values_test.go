@@ -119,3 +119,24 @@ func TestTraefikServiceIsLoadBalancer(t *testing.T) {
 		t.Errorf("traefik values service.type = %v: removed in chart 42.3.1, use service.spec.type", got)
 	}
 }
+
+// O upload em pedacos do Bifrost manda PUTs de ate ~33 MB e precisa de >= 10
+// min por requisicao; o padrao do Traefik v3 (readTimeout=60s) corta antes em
+// conexao lenta. So o readTimeout do websecure muda: writeTimeout/idleTimeout
+// ficam no padrao e o entrypoint web (so redireciona) nao ganha timeout longo.
+func TestTraefikWebsecureReadTimeoutForChunkedUploads(t *testing.T) {
+	t.Parallel()
+	values := traefikValues(t)
+	rt := dig(values, "ports", "websecure", "transport", "respondingTimeouts")
+	if got := dig(rt, "readTimeout"); got != "600s" {
+		t.Errorf("ports.websecure.transport.respondingTimeouts.readTimeout = %v, want 600s", got)
+	}
+	for _, k := range []string{"writeTimeout", "idleTimeout"} {
+		if got := dig(rt, k); got != nil {
+			t.Errorf("ports.websecure.transport.respondingTimeouts.%s = %v, want unset (Traefik default)", k, got)
+		}
+	}
+	if got := dig(values, "ports", "web", "transport", "respondingTimeouts"); got != nil {
+		t.Errorf("ports.web.transport.respondingTimeouts = %v, want unset", got)
+	}
+}
