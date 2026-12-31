@@ -1,0 +1,58 @@
+# Argo CD Image Updater (chart argo/argocd-image-updater, versao pinada em
+# apps/argocd-image-updater.yaml). Desenho: docs/IMAGE-UPDATER.md.
+#
+# IMAGEM v1.4.1, NAO a appVersion do chart (v1.5.1). A v1.5.1 nao tem o fix
+# do argoproj-labs/argocd-image-updater#1926 (PR #1938, so na release-1.4): o
+# write-back `argocd` regrava o spec inteiro da Application e reverte em
+# silencio mudancas concorrentes (ErrConcurrentSpecChange: 8 ocorrencias no
+# codigo da v1.4.1, 0 na v1.5.1). Bloqueador do Oraculo em t_bdee148d.
+# Chart 1.5.4 + imagem v1.4.1 e seguro: a CRD ImageUpdater e identica nas duas
+# tags (config/crd) e o comando `run` tem as mesmas flags. So trocar para uma
+# 1.5.x/1.6.x quando as release notes trouxerem o fix do #1926.
+#
+# Compatibilidade: a v1.4.1 compila contra argo-cd 3.5.8; o cluster roda o
+# chart argo-cd 10.20.12 = v3.6.6. A v1.x fala com o Argo CD so pela API do
+# Kubernetes (CR Application), sem token do argocd-server. No piloto, compare o
+# spec da Application antes/depois da 1a escrita: so
+# spec.source.kustomize.images pode mudar.
+
+# Tag + digest do indice multi-arch (arm64 presente). Imagem imutavel: nada de
+# pull Always numa tag movel.
+image:
+  repository: quay.io/argoprojlabs/argocd-image-updater
+  tag: v1.4.1@sha256:aff2f97f258a02ed7504c51c25092b55e8b395e98348538c2f3633f080855181
+  pullPolicy: IfNotPresent
+
+# RBAC minimo: so Role/RoleBinding no namespace argocd. Com true o chart cria
+# ClusterRole com patch em Applications de qualquer namespace; aqui as
+# Applications e os CRs ImageUpdater vivem todos em argocd.
+createClusterRoles: false
+rbac:
+  enabled: true
+
+# Sem webhook, sem metrics Service, sem Ingress: nada exposto.
+service:
+  enabled: false
+ingress:
+  enabled: false
+metrics:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+config:
+  log.level: info
+  # O ghcr e o unico registry gerido. Credencial vem do Secret
+  # argocd/ghcr-image-updater (ExternalSecret em
+  # manifests/argocd-image-updater/), nunca em claro.
+  registries:
+    - name: GitHub Container Registry
+      api_url: https://ghcr.io
+      prefix: ghcr.io
+      ping: no
+      credentials: pullsecret:argocd/ghcr-image-updater

@@ -45,10 +45,24 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
+  # Argo CD Image Updater, write-back `argocd`: o Updater grava a imagem viva em
+  # spec.source.kustomize.images das Applications que tem CR ImageUpdater. Sem
+  # ignorar esse campo (e sem RespectIgnoreDifferences, que vale tambem no
+  # sync, nao so no diff), o selfHeal do root desfaria o Updater a cada sync.
+  # Nenhuma Application no git declara kustomize.images; quem escreve e o
+  # Updater. Desenho: docs/IMAGE-UPDATER.md. Mudanca aqui so entra no cluster
+  # pelo deploy_root_app (kubectl apply deste arquivo).
+  ignoreDifferences:
+    - group: argoproj.io
+      kind: Application
+      jsonPointers:
+        - /spec/source/kustomize/images
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
+    syncOptions:
+      - RespectIgnoreDifferences=true
 ---
 # Deny-all: Application sem project explicito nao aplica nada.
 apiVersion: argoproj.io/v1alpha1

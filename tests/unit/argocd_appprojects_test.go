@@ -44,6 +44,10 @@ type argoManifest struct {
 			Group string `yaml:"group"`
 			Kind  string `yaml:"kind"`
 		} `yaml:"namespaceResourceBlacklist"`
+		NamespaceResourceWhitelist []struct {
+			Group string `yaml:"group"`
+			Kind  string `yaml:"kind"`
+		} `yaml:"namespaceResourceWhitelist"`
 	} `yaml:"spec"`
 }
 
@@ -69,6 +73,10 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 		"oci-storage":          {namespaces: []string{"longhorn-system"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding", "scheduling.k8s.io/PriorityClass", "storage.k8s.io/StorageClass"}},
 		"oci-honeypot":         {namespaces: []string{"honeypot"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
 		"oci-workloads":        {namespaces: []string{"ai-memory", "bifrost", "fortuna", "mcp", "render", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
+		// Image Updater: so a CRD no cluster (createClusterRoles=false) e nada
+		// de cluster para os CRs ImageUpdater.
+		"oci-image-updater":        {namespaces: []string{"argocd"}, clusterKinds: []string{"apiextensions.k8s.io/CustomResourceDefinition"}},
+		"oci-image-updater-config": {namespaces: []string{"argocd"}},
 	}
 
 	if len(projects) != len(expected) {
@@ -196,8 +204,9 @@ func loadOCIArgoManifests(t *testing.T) (map[string]argoManifest, []argoManifest
 	// PR seguinte (t_d1ddd9ed), depois que o finalizer da Application terminou
 	// o cascade. 24: bifrost (ex-hermes-share,
 	// t_4d7547d9; rename total em t_39fdbea1; bifrost.vinny.dev.br em t_df68fca2).
-	if len(applications) != 24 {
-		t.Fatalf("expected 24 OCI Applications, got %d", len(applications))
+	// 26: argocd-image-updater + image-updater-config (t_615e2fd7).
+	if len(applications) != 26 {
+		t.Fatalf("expected 26 OCI Applications, got %d", len(applications))
 	}
 	return projects, applications
 }
@@ -281,35 +290,36 @@ var clusterScopedKinds = map[string]bool{
 }
 
 var namespacedKinds = map[string]bool{
-	"/ConfigMap":                                   true,
-	"/PersistentVolumeClaim":                       true,
-	"/Secret":                                      true,
-	"/Service":                                     true,
-	"/ServiceAccount":                              true,
-	"apps/Deployment":                              true,
-	"apps/StatefulSet":                             true,
-	"apps/DaemonSet":                               true,
-	"batch/CronJob":                                true,
-	"batch/Job":                                    true,
-	"cert-manager.io/Certificate":                  true,
-	"cert-manager.io/Issuer":                       true,
-	"external-secrets.io/ExternalSecret":           true,
-	"external-secrets.io/SecretStore":              true,
-	"longhorn.io/BackupTarget":                     true,
-	"longhorn.io/RecurringJob":                     true,
-	"metallb.io/IPAddressPool":                     true,
-	"metallb.io/L2Advertisement":                   true,
-	"networking.k8s.io/Ingress":                    true,
-	"networking.k8s.io/NetworkPolicy":              true,
-	"operator.victoriametrics.com/VMPodScrape":     true,
-	"operator.victoriametrics.com/VMRule":          true,
-	"operator.victoriametrics.com/VMServiceScrape": true,
-	"rbac.authorization.k8s.io/Role":               true,
-	"rbac.authorization.k8s.io/RoleBinding":        true,
-	"traefik.io/IngressRoute":                      true,
-	"traefik.io/IngressRouteTCP":                   true,
-	"traefik.io/IngressRouteUDP":                   true,
-	"traefik.io/Middleware":                        true,
+	"/ConfigMap":                         true,
+	"/PersistentVolumeClaim":             true,
+	"/Secret":                            true,
+	"/Service":                           true,
+	"/ServiceAccount":                    true,
+	"apps/Deployment":                    true,
+	"apps/StatefulSet":                   true,
+	"apps/DaemonSet":                     true,
+	"batch/CronJob":                      true,
+	"batch/Job":                          true,
+	"cert-manager.io/Certificate":        true,
+	"cert-manager.io/Issuer":             true,
+	"external-secrets.io/ExternalSecret": true,
+	"external-secrets.io/SecretStore":    true,
+	"argocd-image-updater.argoproj.io/ImageUpdater": true,
+	"longhorn.io/BackupTarget":                      true,
+	"longhorn.io/RecurringJob":                      true,
+	"metallb.io/IPAddressPool":                      true,
+	"metallb.io/L2Advertisement":                    true,
+	"networking.k8s.io/Ingress":                     true,
+	"networking.k8s.io/NetworkPolicy":               true,
+	"operator.victoriametrics.com/VMPodScrape":      true,
+	"operator.victoriametrics.com/VMRule":           true,
+	"operator.victoriametrics.com/VMServiceScrape":  true,
+	"rbac.authorization.k8s.io/Role":                true,
+	"rbac.authorization.k8s.io/RoleBinding":         true,
+	"traefik.io/IngressRoute":                       true,
+	"traefik.io/IngressRouteTCP":                    true,
+	"traefik.io/IngressRouteUDP":                    true,
+	"traefik.io/Middleware":                         true,
 }
 
 type localResource struct {
@@ -377,7 +387,7 @@ func TestOCIArgoCDLocalManifestsFitTheirProject(t *testing.T) {
 					continue
 				}
 				resources := loadLocalResources(t, filepath.Join(repoRoot, filepath.FromSlash(s.path)), app.Spec.Source.Directory.Recurse)
-				if len(resources) == 0 {
+				if len(resources) == 0 && !allowedEmptyLocalPaths[s.path] {
 					t.Errorf("Application %s path %s has no manifests", app.Metadata.Name, s.path)
 				}
 				for _, r := range resources {
@@ -399,6 +409,9 @@ func TestOCIArgoCDLocalManifestsFitTheirProject(t *testing.T) {
 						}
 						if namespaceKindBlacklisted(project, gk) {
 							t.Errorf("%s: kind %s is blacklisted in project %s", where, gk, app.Spec.Project)
+						}
+						if !namespaceKindWhitelisted(project, gk) {
+							t.Errorf("%s: kind %s is not in namespaceResourceWhitelist of project %s", where, gk, app.Spec.Project)
 						}
 					default:
 						t.Errorf("%s: kind %s is not classified; add it to clusterScopedKinds or namespacedKinds", where, gk)
@@ -536,6 +549,29 @@ func destinationAllowed(project argoManifest, server, namespace string) bool {
 		}
 	}
 	return false
+}
+
+// namespaceKindWhitelisted segue o ArgoCD: whitelist vazia libera todo kind
+// com namespace; nao vazia, so os listados.
+func namespaceKindWhitelisted(project argoManifest, gk string) bool {
+	if len(project.Spec.NamespaceResourceWhitelist) == 0 {
+		return true
+	}
+	i := strings.LastIndex(gk, "/")
+	group, kind := gk[:i], gk[i+1:]
+	for _, r := range project.Spec.NamespaceResourceWhitelist {
+		if (r.Group == "*" || r.Group == group) && (r.Kind == "*" || r.Kind == kind) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowedEmptyLocalPaths: diretorios que podem ficar sem manifest de proposito.
+// image-updater-config nasce so com README; os CRs entram app a app (piloto
+// bifrost em t_66fb19da). O ArgoCD sincroniza diretorio vazio como Synced.
+var allowedEmptyLocalPaths = map[string]bool{
+	"oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/image-updater-config": true,
 }
 
 func applicationRepoURLs(app argoManifest) []string {
