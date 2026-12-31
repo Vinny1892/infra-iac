@@ -120,8 +120,7 @@ func TestBifrostSmokeHookJob(t *testing.T) {
 			baseURL, _ = dig(e, "value").(string)
 		}
 	}
-	// DRILL t_2e5798aa: aceita a URL invalida da falha forcada; revertido no PR seguinte.
-	if baseURL != "https://"+bifrostHost && baseURL != "https://smoke-drill.invalid" {
+	if baseURL != "https://"+bifrostHost {
 		t.Errorf("SMOKE_BASE_URL = %q, want https://%s (public URL, through Cloudflare)", baseURL, bifrostHost)
 	}
 
