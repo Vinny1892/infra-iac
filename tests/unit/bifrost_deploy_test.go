@@ -34,21 +34,7 @@ func bifrostResources(t *testing.T) []map[string]any {
 // Arquivos de recurso do app (tudo menos o kustomization.yaml).
 func bifrostResourceFiles(t *testing.T) []string {
 	t.Helper()
-	dir := filepath.Join(fortunaArgoDir(t), "manifests", "bifrost")
-	paths, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, p := range paths {
-		if filepath.Base(p) != "kustomization.yaml" {
-			out = append(out, p)
-		}
-	}
-	if len(out) == 0 {
-		t.Fatal("manifests/bifrost has no manifests")
-	}
-	return out
+	return kustomizeAppResourceFiles(t, filepath.Join(fortunaArgoDir(t), "manifests", "bifrost"))
 }
 
 func bifrostKustomization(t *testing.T) map[string]any {

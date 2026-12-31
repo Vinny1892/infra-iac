@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -15,21 +14,7 @@ const renderHost = "render.vinny.dev.br"
 
 func renderResources(t *testing.T) []map[string]any {
 	t.Helper()
-	dir := filepath.Join(fortunaArgoDir(t), "manifests", "render")
-	paths, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []string
-	for _, p := range paths {
-		if filepath.Base(p) != "kustomization.yaml" {
-			files = append(files, p)
-		}
-	}
-	if len(files) == 0 {
-		t.Fatal("manifests/render has no manifests")
-	}
-	return loadYAMLDocs(t, files...)
+	return loadYAMLDocs(t, kustomizeAppResourceFiles(t, filepath.Join(fortunaArgoDir(t), "manifests", "render"))...)
 }
 
 // Minor vivo do render-server (t_741646b3). O Image Updater so sobe patch
@@ -77,39 +62,20 @@ func renderEffectiveImage(t *testing.T, base string) string {
 	return out
 }
 
-// Com a Application em modo Kustomize, arquivo nao listado some do sync.
+// Com a Application em modo Kustomize, arquivo nao listado (.yaml/.yml/.json)
+// some do sync. E o kustomization so fixa a imagem: allowlist apiVersion,
+// kind, resources e images, nada que reescreva objetos, para os testes de
+// contrato sobre os arquivos crus valerem para o objeto vivo (t_0b57f8f1).
 func TestRenderKustomizationListsEveryResourceFile(t *testing.T) {
 	t.Parallel()
 	k := renderKustomization(t)
-	var listed []string
-	for _, r := range dig(k, "resources").([]any) {
-		listed = append(listed, r.(string))
-	}
-	paths, err := filepath.Glob(filepath.Join(fortunaArgoDir(t), "manifests", "render", "*.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []string
-	for _, p := range paths {
-		if b := filepath.Base(p); b != "kustomization.yaml" {
-			files = append(files, b)
-		}
-	}
-	sort.Strings(listed)
-	sort.Strings(files)
-	if strings.Join(listed, ",") != strings.Join(files, ",") {
-		t.Errorf("kustomization resources = %v, files in manifests/render = %v", listed, files)
-	}
-	// So fixa a imagem: nada que reescreva objetos (diff de objetos zero).
-	for _, forbidden := range []string{"namespace", "namePrefix", "nameSuffix", "patches", "replicas", "labels", "commonLabels", "commonAnnotations", "configMapGenerator", "secretGenerator", "components"} {
-		if dig(k, forbidden) != nil {
-			t.Errorf("kustomization must not set %s", forbidden)
-		}
-	}
+	requireNoViolations(t, kustomizeKeyViolations(k))
+	requireNoViolations(t, kustomizeFileViolations(filepath.Join(fortunaArgoDir(t), "manifests", "render"), k))
 }
 
 // O CR do render (t_741646b3, desenho decisao 7): semver travado no minor
-// vivo, allowTags so X.Y.Z (fora `0.3` e `sha-*`), linux/arm64, write-back git
+// vivo, allowTags so X.Y.Z (fora `0.3` e `sha-*`), linux/arm64 (uniformidade:
+// em semver a v1.4.1 nao filtra plataforma, ver IMAGE-UPDATER.md), write-back git
 // so no kustomization do render. As regras gerais (escopo, plataforma) ficam
 // em TestImageUpdaterCRsFollowDesignRules.
 func TestRenderImageUpdaterPinsLiveMinor(t *testing.T) {

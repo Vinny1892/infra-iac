@@ -36,26 +36,10 @@ var cloudflareIPv4 = []string{
 func TestBifrostKustomizationListsEveryResourceFile(t *testing.T) {
 	t.Parallel()
 	k := bifrostKustomization(t)
-	var listed []string
-	for _, r := range dig(k, "resources").([]any) {
-		listed = append(listed, r.(string))
-	}
-	var files []string
-	for _, p := range bifrostResourceFiles(t) {
-		files = append(files, filepath.Base(p))
-	}
-	sort.Strings(listed)
-	sort.Strings(files)
-	if strings.Join(listed, ",") != strings.Join(files, ",") {
-		t.Errorf("kustomization resources = %v, files in manifests/bifrost = %v", listed, files)
-	}
-	// O kustomization nao reescreve namespace/nome de tudo: so gera o
-	// ConfigMap do script e fixa o digest.
-	for _, forbidden := range []string{"namespace", "namePrefix", "nameSuffix", "patches", "replicas"} {
-		if dig(k, forbidden) != nil {
-			t.Errorf("kustomization must not set %s", forbidden)
-		}
-	}
+	// So gera o ConfigMap do script e fixa o digest: allowlist do helper mais
+	// configMapGenerator, que TestBifrostSmokeScriptIsTheReviewedCopy pina.
+	requireNoViolations(t, kustomizeKeyViolations(k, "configMapGenerator"))
+	requireNoViolations(t, kustomizeFileViolations(filepath.Join(fortunaArgoDir(t), "manifests", "bifrost"), k))
 }
 
 func TestBifrostSmokeScriptIsTheReviewedCopy(t *testing.T) {
@@ -64,6 +48,13 @@ func TestBifrostSmokeScriptIsTheReviewedCopy(t *testing.T) {
 	gens, _ := dig(k, "configMapGenerator").([]any)
 	if len(gens) != 1 || dig(gens[0], "name") != "bifrost-smoke-script" || dig(gens[0], "namespace") != "bifrost" || dig(gens[0], "files", 0) != "smoke/smoke.py" {
 		t.Fatalf("configMapGenerator must build bifrost-smoke-script (ns bifrost) from smoke/smoke.py only, got %v", gens)
+	}
+	// Pino exato: so name/namespace/files, um arquivo so (sem literals,
+	// behavior: merge/replace, options ou segundo arquivo).
+	gen, _ := gens[0].(map[string]any)
+	files, _ := gen["files"].([]any)
+	if len(gen) != 3 || len(files) != 1 {
+		t.Errorf("configMapGenerator must set only name, namespace and files: [smoke/smoke.py], got %v", gen)
 	}
 	raw, err := os.ReadFile(filepath.Join(fortunaArgoDir(t), "manifests", "bifrost", "smoke", "smoke.py"))
 	if err != nil {

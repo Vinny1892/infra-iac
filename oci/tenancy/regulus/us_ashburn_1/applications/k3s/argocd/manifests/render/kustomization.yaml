@@ -3,7 +3,8 @@
 # escreve em fonte Kustomize.
 #
 # - images[]: o UNICO lugar da versao viva. Estrategia semver `~0.3` com
-#   allowTags so X.Y.Z (ignora `0.3` e `sha-*`), linux/arm64. O Updater faz
+#   allowTags so X.Y.Z (ignora `0.3` e `sha-*`). O `platforms` do CR nao
+#   filtra em semver; o arm64 vem do build do render-worker. O Updater faz
 #   commit direto no master trocando so esta entrada (write-back
 #   `kustomization`, autor argocd-image-updater). Na estrategia semver ele grava
 #   so o tag (`newTag: 0.3.N`, sem digest): tags X.Y.Z sao imutaveis por
