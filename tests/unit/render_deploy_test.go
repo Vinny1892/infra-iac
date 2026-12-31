@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -19,10 +20,160 @@ func renderResources(t *testing.T) []map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) == 0 {
+	var files []string
+	for _, p := range paths {
+		if filepath.Base(p) != "kustomization.yaml" {
+			files = append(files, p)
+		}
+	}
+	if len(files) == 0 {
 		t.Fatal("manifests/render has no manifests")
 	}
-	return loadYAMLDocs(t, paths...)
+	return loadYAMLDocs(t, files...)
+}
+
+// Minor vivo do render-server (t_741646b3). O Image Updater so sobe patch
+// deste minor (`~0.3`); minor novo e PR de trilha rapida que muda esta
+// constante, o tag do deployment.yaml, o newTag do kustomization.yaml e a
+// restricao do CR juntos, com snapshot Longhorn antes (migracao de SQLite).
+const renderLiveMinor = "0.3"
+
+func renderKustomization(t *testing.T) map[string]any {
+	t.Helper()
+	docs := loadYAMLDocs(t, filepath.Join(fortunaArgoDir(t), "manifests", "render", "kustomization.yaml"))
+	if len(docs) != 1 || docs[0]["kind"] != "Kustomization" {
+		t.Fatalf("manifests/render/kustomization.yaml must hold exactly one Kustomization")
+	}
+	return docs[0]
+}
+
+// Imagem efetiva do render-server depois do Kustomize: o deployment.yaml traz
+// so o minor vivo (`:0.3`) e a versao vem de images[] do kustomization.yaml,
+// unico campo que o Image Updater reescreve. Semantica do kustomize v5: newTag
+// e digest substituem tag e digest originais; na estrategia semver o Updater
+// grava so newTag, entao o digest e opcional.
+func renderEffectiveImage(t *testing.T, base string) string {
+	t.Helper()
+	const name = "ghcr.io/vinny1892/render-server"
+	images, _ := dig(renderKustomization(t), "images").([]any)
+	if len(images) != 1 {
+		t.Fatalf("kustomization images must have exactly one entry (render-server), got %d", len(images))
+	}
+	img := images[0]
+	if dig(img, "name") != name || dig(img, "newName") != nil {
+		t.Fatalf("kustomization image must be %s without newName, got %v", name, img)
+	}
+	if base != name+":"+renderLiveMinor {
+		t.Fatalf("deployment image = %q, want %s:%s (versao viva so no kustomization.yaml)", base, name, renderLiveMinor)
+	}
+	tag, _ := dig(img, "newTag").(string)
+	if tag == "" {
+		t.Fatal("kustomization image must set newTag (X.Y.Z do minor vivo)")
+	}
+	out := name + ":" + tag
+	if digest, _ := dig(img, "digest").(string); digest != "" {
+		out += "@" + digest
+	}
+	return out
+}
+
+// Com a Application em modo Kustomize, arquivo nao listado some do sync.
+func TestRenderKustomizationListsEveryResourceFile(t *testing.T) {
+	t.Parallel()
+	k := renderKustomization(t)
+	var listed []string
+	for _, r := range dig(k, "resources").([]any) {
+		listed = append(listed, r.(string))
+	}
+	paths, err := filepath.Glob(filepath.Join(fortunaArgoDir(t), "manifests", "render", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, p := range paths {
+		if b := filepath.Base(p); b != "kustomization.yaml" {
+			files = append(files, b)
+		}
+	}
+	sort.Strings(listed)
+	sort.Strings(files)
+	if strings.Join(listed, ",") != strings.Join(files, ",") {
+		t.Errorf("kustomization resources = %v, files in manifests/render = %v", listed, files)
+	}
+	// So fixa a imagem: nada que reescreva objetos (diff de objetos zero).
+	for _, forbidden := range []string{"namespace", "namePrefix", "nameSuffix", "patches", "replicas", "labels", "commonLabels", "commonAnnotations", "configMapGenerator", "secretGenerator", "components"} {
+		if dig(k, forbidden) != nil {
+			t.Errorf("kustomization must not set %s", forbidden)
+		}
+	}
+}
+
+// O CR do render (t_741646b3, desenho decisao 7): semver travado no minor
+// vivo, allowTags so X.Y.Z (fora `0.3` e `sha-*`), linux/arm64, write-back git
+// so no kustomization do render. As regras gerais (escopo, plataforma) ficam
+// em TestImageUpdaterCRsFollowDesignRules.
+func TestRenderImageUpdaterPinsLiveMinor(t *testing.T) {
+	t.Parallel()
+	docs := loadYAMLDocs(t, filepath.Join(fortunaArgoDir(t), "manifests", "image-updater-config", "render.yaml"))
+	if len(docs) != 1 || docs[0]["kind"] != "ImageUpdater" || dig(docs[0], "metadata", "name") != "render" {
+		t.Fatalf("image-updater-config/render.yaml must hold exactly one ImageUpdater render")
+	}
+	cr := docs[0]
+	refs, _ := dig(cr, "spec", "applicationRefs").([]any)
+	if len(refs) != 1 || dig(refs[0], "namePattern") != "render" {
+		t.Fatalf("ImageUpdater render must target only Application render, got %v", refs)
+	}
+	imgs, _ := dig(refs[0], "images").([]any)
+	if len(imgs) != 1 {
+		t.Fatalf("ImageUpdater render must track exactly one image, got %d", len(imgs))
+	}
+	img := imgs[0]
+	checks := map[string][2]any{
+		"imageName":       {dig(img, "imageName"), "ghcr.io/vinny1892/render-server:~" + renderLiveMinor},
+		"updateStrategy":  {dig(img, "commonUpdateSettings", "updateStrategy"), "semver"},
+		"platform":        {dig(img, "commonUpdateSettings", "platforms", 0), "linux/arm64"},
+		"writeBackMethod": {dig(cr, "spec", "writeBackConfig", "method"), "git:secret:argocd/" + imageUpdaterGitSecret},
+		"writeBackTarget": {dig(cr, "spec", "writeBackConfig", "gitConfig", "writeBackTarget"), "kustomization"},
+		"branch":          {dig(cr, "spec", "writeBackConfig", "gitConfig", "branch"), "master"},
+	}
+	for name, check := range checks {
+		if check[0] != check[1] {
+			t.Errorf("ImageUpdater render %s = %v, want %v", name, check[0], check[1])
+		}
+	}
+	// Overrides que trocariam o alvo ou forcariam update por baixo do teste.
+	// (Pausa por `ignoreTags` e pin por allowTags exato continuam livres: sao
+	// o caminho de emergencia do runbook e nao podem exigir editar teste.)
+	for _, path := range [][]any{
+		{"spec", "applicationRefs", 0, "writeBackConfig"},
+		{"spec", "applicationRefs", 0, "images", 0, "manifestTargets"},
+		{"spec", "applicationRefs", 0, "images", 0, "commonUpdateSettings", "forceUpdate"},
+	} {
+		if dig(cr, path...) != nil {
+			t.Errorf("ImageUpdater render must not set %v", path)
+		}
+	}
+	// allowTags pela semantica, nao pelo literal: aceita a versao base do
+	// kustomization e recusa as tags moveis que o repo publica (`0.3`, que o
+	// semver leria como 0.3.0, e `sha-*`).
+	at, _ := dig(img, "commonUpdateSettings", "allowTags").(string)
+	expr, ok := strings.CutPrefix(at, "regexp:")
+	if !ok || !strings.HasPrefix(expr, "^") || !strings.HasSuffix(expr, "$") {
+		t.Fatalf("allowTags = %q, want regexp:^...$ ancorado", at)
+	}
+	allow, err := regexp.Compile(expr)
+	if err != nil {
+		t.Fatalf("allowTags %q nao compila: %v", at, err)
+	}
+	base, _ := dig(renderKustomization(t), "images", 0, "newTag").(string)
+	if !allow.MatchString(base) {
+		t.Errorf("allowTags %q recusa a versao base %q do kustomization", at, base)
+	}
+	for _, tag := range []string{renderLiveMinor, "sha-5aa4427", "latest", base + "-rc1"} {
+		if allow.MatchString(tag) {
+			t.Errorf("allowTags %q aceita a tag movel/invalida %q", at, tag)
+		}
+	}
 }
 
 func renderApplication(t *testing.T) map[string]any {
@@ -63,10 +214,14 @@ func TestRenderDeploymentHonorsRuntimeContract(t *testing.T) {
 		t.Fatalf("expected exactly one container, got %d", len(containers))
 	}
 	c := containers[0]
-	image, _ := dig(c, "image").(string)
+	base, _ := dig(c, "image").(string)
+	image := renderEffectiveImage(t, base)
 	// 0.3.x: /api/v1/backup/status (t_87b9f265); o worker v0.3.4+ exige servidor 0.2.0+ (t_4793a238).
-	if !regexp.MustCompile(`^ghcr\.io/vinny1892/render-server:0\.3\.[0-9]+@sha256:[0-9a-f]{64}$`).MatchString(image) {
-		t.Errorf("image %q must be 0.3.x pinned by digest", image)
+	// A base do Git pode vir com digest (pin manual); o Image Updater, na
+	// estrategia semver, grava so o tag X.Y.Z do minor vivo (t_741646b3).
+	minor := regexp.QuoteMeta(renderLiveMinor)
+	if !regexp.MustCompile(`^ghcr\.io/vinny1892/render-server:` + minor + `\.[0-9]+(@sha256:[0-9a-f]{64})?$`).MatchString(image) {
+		t.Errorf("image %q must be a %s.x release (X.Y.Z, optionally pinned by digest)", image, renderLiveMinor)
 	}
 	// O digest zerado so e aceitavel com o sync automatico explicitamente
 	// desligado: um merge acidental nao pode tentar subir imagem inexistente.

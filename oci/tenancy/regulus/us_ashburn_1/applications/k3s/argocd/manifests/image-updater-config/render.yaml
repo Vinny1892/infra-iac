@@ -1,0 +1,38 @@
+# render-server sob o Image Updater (t_741646b3; desenho
+# hermes/athena:decisions/argocd-image-updater-desenho.md, decisao 7).
+#
+# - semver `~0.3`: so patch do minor vivo. Em 0.x o minor traz migracao de
+#   SQLite (0.2.0 aplicou a 2 e a 3) e voltar imagem depois de migrar exige
+#   snapshot; minor novo e PR de trilha rapida (tag do deployment + newTag do
+#   kustomization + esta restricao), com snapshot Longhorn antes.
+# - allowTags so X.Y.Z: o repo publica tambem `0.3` (movel, o semver leria
+#   0.3.0) e `sha-*`.
+# - Pacote privado: credencial do registries.conf (pullsecret
+#   argocd/ghcr-image-updater), sem pullSecret aqui.
+# - Write-back git no master, so em manifests/render/kustomization.yaml.
+#
+# Pausar (emergencia): PR de 1 linha com `ignoreTags: ["*"]` em
+# commonUpdateSettings, ou remover este arquivo. Fixar versao: allowTags exato
+# (ex.: `regexp:^0\.3\.9$`) e newTag no kustomization.yaml no mesmo PR.
+apiVersion: argocd-image-updater.argoproj.io/v1alpha1
+kind: ImageUpdater
+metadata:
+  name: render
+  namespace: argocd
+spec:
+  writeBackConfig:
+    method: git:secret:argocd/argocd-image-updater-git
+    gitConfig:
+      repository: git@github.com:Vinny1892/infra-iac.git
+      branch: master
+      writeBackTarget: kustomization
+  applicationRefs:
+    - namePattern: render
+      images:
+        - alias: render-server
+          imageName: ghcr.io/vinny1892/render-server:~0.3
+          commonUpdateSettings:
+            updateStrategy: semver
+            allowTags: regexp:^[0-9]+\.[0-9]+\.[0-9]+$
+            platforms:
+              - linux/arm64

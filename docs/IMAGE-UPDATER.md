@@ -77,7 +77,8 @@ Um arquivo por app em `manifests/image-updater-config/<app>.yaml`. Regras travad
 | App | Estratégia | Observações |
 |---|---|---|
 | bifrost (piloto, t_66fb19da) | `digest` na tag `edge` | É como o Vinícius publica: cada merge na master vai para produção |
-| render-server | `semver` `~0.3` (minor travado), `allowTags: regexp:^v?\d+\.\d+\.\d+$` | Em 0.x o minor traz migração de SQLite. Patch sai sozinho; minor novo é um PR de 1 linha (trilha rápida), com snapshot antes |
+| render-server (t_741646b3) | `semver` com `imageName: ghcr.io/vinny1892/render-server:~0.3` (minor travado) e `allowTags: regexp:^[0-9]+\.[0-9]+\.[0-9]+$` (as tags saem sem `v`; o filtro recusa `0.3` e `sha-*`) | Em 0.x, minor novo traz migração de SQLite. Patch sai sozinho. Minor novo é um PR de trilha rápida que muda juntos o tag do `deployment.yaml`, o `newTag` do kustomization, a restrição do CR e `renderLiveMinor` no teste, com snapshot antes. Na estratégia semver a v1.4.1 grava só `newTag` e não grava digest: o 1º ciclo troca `0.3.9@sha256:…` por `0.3.9`, a mesma imagem, com um restart |
+| fortuna, mcp, ai-memory | fora | Imagens de terceiros (`nginxinc/nginx-unprivileged`, `grafana/mcp-grafana` e `akitaonrails/ai-memory`), sem código do Vinícius. O teste exige `ghcr.io/vinny1892/` |
 | Oráculo e as próximas | `semver ~<minor atual>` se houver tag semver imutável; `digest` só se a app publicar em tag móvel | Na 1.x em diante, `^<major>`. Nunca `latest` |
 
 Nenhum CR para K3s, Longhorn, rede, cert-manager, ArgoCD ou chart de terceiros: a plataforma fica fora por construção. Criar ou alterar o CR de **uma** app é trilha rápida. Controller, RBAC, AppProject, ClusterSecretStore e root são plataforma.
