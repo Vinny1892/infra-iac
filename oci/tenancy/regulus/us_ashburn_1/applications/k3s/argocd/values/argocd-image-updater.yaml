@@ -56,3 +56,19 @@ config:
       prefix: ghcr.io
       ping: no
       credentials: pullsecret:argocd/ghcr-image-updater
+  # Write-back git (t_2e5798aa): commit direto no master do infra-iac pela
+  # deploy key (Secret argocd/argocd-image-updater-git). Autor identificavel e
+  # mensagem padrao; o CR de cada app aponta o writeBackConfig para ca.
+  git.user: argocd-image-updater
+  git.email: argocd-image-updater@users.noreply.vinny.dev.br
+  git.commit-message-template: |
+    chore(k3s/{{ .AppName }}): deploy automatico por digest (argocd-image-updater)
+
+    {{ range .AppChanges -}}
+    {{ .Image }}: {{ .OldTag }} -> {{ .NewTag }}
+    {{- $rev := index .Labels "org.opencontainers.image.revision" }}{{ if $rev }}
+    upstream revision: {{ $rev }}{{ end }}
+    {{ end -}}
+    track: fast
+    Commit direto no master pela deploy key do Image Updater (decisao do
+    Vinicius, t_2e5798aa). O smoke PostSync valida; falha avisa no Telegram.

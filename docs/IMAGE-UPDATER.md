@@ -34,14 +34,16 @@ O cluster roda o chart `argo-cd` 10.20.12, que instala o Argo CD v3.6.6. A v1.4.
 
 `createClusterRoles: false`: o Updater ganha só Role e RoleBinding em `argocd`, com leitura de secrets e configmaps, patch em `applications` e gestão de `imageupdaters`. Ele não tem ClusterRole. Webhook, Service de métricas e Ingress ficam desligados.
 
-## Write-back `argocd`, e por quê
+## Write-back `git` direto no `master` (decisão do Vinícius)
 
-O Updater grava a imagem nova como override em `spec.source.kustomize.images` da Application. Ele não faz commit no Git.
+**Mudou em 31/12/2026, no t_2e5798aa.** O desenho original era write-back `argocd`. O Vinícius decidiu por commit direto no `master`, sem PR ("commit direto, sem PR"), e o Leo confirmou essa escolha quando ela colidiu com o desenho anterior. O Updater grava o digest ou a tag nova em `images[]` do `manifests/<app>/kustomization.yaml` (`writeBackTarget: kustomization`) e faz commit no `master` do infra-iac.
 
-- Write-back `git` numa branch dedicada não implanta nada, porque as Applications seguem a `master`. Para fechar o ciclo seria preciso um PR automático com auto-merge, o que exige bot ou Actions e é push indireto na `master`, que está vetado.
-- Custo aceito: a versão viva fica na Application, não no Git. Se a Application for recriada, ela volta à imagem base do Git até o próximo ciclo do Updater (cerca de 2 min). Por isso a imagem base no Git fica no mesmo minor da versão viva.
-- O write-back `argocd` só funciona com fonte Kustomize ou Helm. Toda app gerida ganha `manifests/<app>/kustomization.yaml`, e a imagem base continua no Deployment como piso.
-- O root `k3s-oci-apps` precisa ignorar o override. Sem isso, o selfHeal do root desfaz a escrita do Updater a cada sync. O `RespectIgnoreDifferences=true` estende o ignore ao sync, não só ao diff. Nenhuma Application declara `kustomize.images` no Git (`TestOCIRootAppIgnoresImageUpdaterOverride`).
+- **Credencial:** deploy key SSH dedicada (`Lab-IAC/Argo Image Updater Deploy Key`, ed25519 gerada pelo 1P, id 175128888 no GitHub), com escrita **só** em `Vinny1892/infra-iac`. Chega ao Secret `argocd/argocd-image-updater-git` pelo ExternalSecret em `manifests/argocd-image-updater/external-secret-git.yaml`, em formato OpenSSH e com host key conferida (`insecure: "false"`, `argocd-ssh-known-hosts-cm`). Testes: `TestImageUpdaterGitWriteBackCredentialFromVault`.
+- **Ruleset:** o `master-protecao-gitops` (29147634) recebe bypass **só para o ator DeployKey**. Humanos e agentes continuam passando por PR com Linting e Unit Testing. Esse bypass é aplicado antes da primeira CR com write-back git.
+- **Commit identificável:** autor `argocd-image-updater` e mensagem padrão (`chore(k3s/<app>): deploy automatico por digest (argocd-image-updater)`, com a troca `old -> new`, a revision upstream quando houver label OCI e `track: fast`). Teste: `TestImageUpdaterGitCommitIdentity`.
+- **Por que não `argocd`:** com write-back git, a versão viva fica no Git. Recriar a Application não volta à imagem base, o rollback por Git funciona como antes (PR trocando o digest) e o `git log` mostra cada deploy.
+- O root continua com `ignoreDifferences` em `/spec/source/kustomize/images` (inofensivo com write-back git). Nenhuma Application declara `kustomize.images` no Git (`TestOCIRootAppIgnoresImageUpdaterOverride`).
+- **Validação por deploy:** cada app gerida tem um hook PostSync de smoke. Se ele falhar, o sync fica Failed, o Notifications dispara `on-sync-failed`, o alerta vai ao Alertmanager e a ponte manda para o Telegram. Não há rollback automático. Piloto: bifrost (#146).
 
 ## Credencial do ghcr
 
@@ -64,7 +66,7 @@ Um arquivo por app em `manifests/image-updater-config/<app>.yaml`. Regras travad
 - `namePattern` com o nome **exato** da Application, sem glob.
 - `allowTags` sempre com o prefixo `regexp:`.
 - `platforms: [linux/arm64]`.
-- Write-back `argocd` (o padrão), sem `useAnnotations` (legado) e sem `latest`.
+- Write-back `git:secret:argocd/argocd-image-updater-git`, com `writeBackTarget: kustomization` e branch `master`; sem `useAnnotations` (legado) e sem `latest`.
 
 | App | Estratégia | Observações |
 |---|---|---|
