@@ -1,0 +1,33 @@
+# Piloto do deploy automatico (t_2e5798aa; decisao do Vinicius em 31/12,
+# confirmada pelo Leo): o Image Updater vigia SO ghcr.io/vinny1892/bifrost:edge
+# (pacote publico) por digest e faz commit direto no master do infra-iac,
+# alterando so images[].digest de manifests/bifrost/kustomization.yaml (autor
+# argocd-image-updater, deploy key dedicada, bypass do ruleset so para o ator
+# DeployKey). O sync roda o hook PostSync bifrost-smoke; falha -> on-sync-failed
+# -> Alertmanager -> Telegram. Sem rollback automatico.
+#
+# Pausar (emergencia): PR de 1 linha com `ignoreTags: ["*"]` em
+# commonUpdateSettings, ou remover este arquivo. O digest vivo fica no git, entao
+# rollback = PR trocando o digest no kustomization.yaml (+ snapshot se houve
+# migration; ver runbook bifrost-rollout-e-rollback).
+apiVersion: argocd-image-updater.argoproj.io/v1alpha1
+kind: ImageUpdater
+metadata:
+  name: bifrost
+  namespace: argocd
+spec:
+  writeBackConfig:
+    method: git:secret:argocd/argocd-image-updater-git
+    gitConfig:
+      repository: git@github.com:Vinny1892/infra-iac.git
+      branch: master
+      writeBackTarget: kustomization
+  applicationRefs:
+    - namePattern: bifrost
+      images:
+        - alias: bifrost
+          imageName: ghcr.io/vinny1892/bifrost:edge
+          commonUpdateSettings:
+            updateStrategy: digest
+            platforms:
+              - linux/arm64

@@ -3,11 +3,13 @@
 package unit
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/stretchr/testify/require"
 )
@@ -62,5 +64,48 @@ func TestImageUpdaterGitCommitIdentity(t *testing.T) {
 	msg, _ := cfg["git.commit-message-template"].(string)
 	for _, want := range []string{"{{ .AppName }}", "argocd-image-updater", ".OldTag", ".NewTag", "t_2e5798aa"} {
 		require.Contains(t, msg, want, "mensagem padrao do commit")
+	}
+}
+
+// O template do commit e executado pelo Updater a cada escrita: campo
+// inexistente ou erro de parse quebra o deploy em producao. Executa aqui sobre
+// a mesma forma da struct da v1.4.1 (pkg/argocd/git.go: commitMessageTemplate).
+func TestImageUpdaterGitCommitTemplateExecutes(t *testing.T) {
+	t.Parallel()
+	cfg, _ := dig(imageUpdaterValues(t), "config").(map[string]any)
+	msg, _ := cfg["git.commit-message-template"].(string)
+	type change struct {
+		Image  string
+		OldTag string
+		NewTag string
+		Labels map[string]string
+	}
+	type data struct {
+		AppName    string
+		AppChanges []change
+	}
+	tpl, err := template.New("commit").Option("missingkey=error").Parse(msg)
+	require.NoError(t, err, "template do commit nao faz parse")
+	for _, labels := range []map[string]string{
+		{"org.opencontainers.image.revision": "386e2fafbe51e70a4c94e282092f47a01adc71bd"},
+		{},
+		nil,
+	} {
+		var out bytes.Buffer
+		require.NoError(t, tpl.Execute(&out, data{
+			AppName: "bifrost",
+			AppChanges: []change{{
+				Image:  "ghcr.io/vinny1892/bifrost",
+				OldTag: "edge@sha256:" + strings.Repeat("a", 64),
+				NewTag: "edge@sha256:" + strings.Repeat("b", 64),
+				Labels: labels,
+			}},
+		}), "template do commit falha ao executar (labels=%v)", labels)
+		s := out.String()
+		require.True(t, strings.HasPrefix(s, "chore(k3s/bifrost): "), "assunto: %q", s)
+		require.Contains(t, s, "edge@sha256:"+strings.Repeat("b", 64))
+		if rev := labels["org.opencontainers.image.revision"]; rev != "" {
+			require.Contains(t, s, rev)
+		}
 	}
 }
