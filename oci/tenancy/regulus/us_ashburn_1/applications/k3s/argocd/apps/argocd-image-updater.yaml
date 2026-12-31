@@ -1,0 +1,84 @@
+# Argo CD Image Updater v1.x (config por CRD ImageUpdater). Desenho e rollback:
+# docs/IMAGE-UPDATER.md. Versao do chart pinada; bump = PR de plataforma,
+# conferindo a compatibilidade com o argo-cd de apps/argocd.yaml nas release
+# notes e renderizando com `helm template --include-crds`.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd-image-updater
+  namespace: argocd
+  annotations:
+    # Depois do proprio Argo CD (wave 2) e do ClusterSecretStore (wave -5).
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: oci-image-updater
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argocd-image-updater
+      targetRevision: 1.5.4
+      helm:
+        releaseName: argocd-image-updater
+        valueFiles:
+          - $values/oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/values/argocd-image-updater.yaml
+    - repoURL: https://github.com/Vinny1892/infra-iac.git
+      targetRevision: master
+      ref: values
+    # ExternalSecret ghcr-image-updater (credencial do registries.conf).
+    - repoURL: https://github.com/Vinny1892/infra-iac.git
+      targetRevision: master
+      path: oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/argocd-image-updater
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    # O chart entrega a CRD ImageUpdater; mesmo padrao do external-secrets.
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - ServerSideApply=true
+      - SkipDryRunOnMissingResource=true
+---
+# Um CR ImageUpdater por app (manifests/image-updater-config/<app>.yaml). O
+# project oci-image-updater-config so aceita esse kind: um commit aqui nao cria
+# Application, AppProject nem nada fora de argocd.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: image-updater-config
+  namespace: argocd
+  annotations:
+    # Depois da CRD (argocd-image-updater, wave 3).
+    argocd.argoproj.io/sync-wave: "4"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: oci-image-updater-config
+  source:
+    repoURL: https://github.com/Vinny1892/infra-iac.git
+    targetRevision: master
+    path: oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/image-updater-config
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - ServerSideApply=true
+      - SkipDryRunOnMissingResource=true

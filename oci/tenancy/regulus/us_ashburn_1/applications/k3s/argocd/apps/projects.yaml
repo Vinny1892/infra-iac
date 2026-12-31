@@ -287,3 +287,77 @@ spec:
       kind: ValidatingAdmissionPolicy
     - group: admissionregistration.k8s.io
       kind: ValidatingAdmissionPolicyBinding
+---
+# Argo CD Image Updater (controller). Allowlist tirada de `helm template
+# --include-crds` do chart 1.5.4 com values/argocd-image-updater.yaml:
+# createClusterRoles=false, entao o unico kind de cluster e a CRD ImageUpdater.
+# Namespaced tambem e allowlist (nao so blacklist), porque o destino e o
+# namespace argocd, onde moram os Secrets de repo e o argocd-secret.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-image-updater
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Argo CD Image Updater controller, its CRD and ghcr credential.
+  sourceRepos:
+    - https://argoproj.github.io/argo-helm
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+  clusterResourceWhitelist:
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: ServiceAccount
+    - group: apps
+      kind: Deployment
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: external-secrets.io
+      kind: ExternalSecret
+  namespaceResourceBlacklist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: AppProject
+    - group: argoproj.io
+      kind: ApplicationSet
+---
+# CRs ImageUpdater, um por app. So esse kind, so em argocd, so deste repo. A
+# blacklist e redundante com a allowlist, mas o teste de governanca exige que
+# todo project que alcance argocd bloqueie Application/AppProject/ApplicationSet
+# (gotcha do default deny-all: um AppProject com '*' escaparia de tudo).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oci-image-updater-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: One ImageUpdater CR per managed app; nothing else.
+  sourceRepos:
+    - https://github.com/Vinny1892/infra-iac.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: argocd-image-updater.argoproj.io
+      kind: ImageUpdater
+  namespaceResourceBlacklist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: AppProject
+    - group: argoproj.io
+      kind: ApplicationSet
