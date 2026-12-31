@@ -25,4 +25,3 @@ resources:
 images:
   - name: ghcr.io/vinny1892/render-server
     newTag: 0.3.9
-    digest: sha256:0b9679270a8170572e000068680f9a7b2f96f92941555a59fa0abc43026fba05
