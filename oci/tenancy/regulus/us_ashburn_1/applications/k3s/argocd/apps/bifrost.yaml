@@ -12,6 +12,9 @@ metadata:
   annotations:
     # ESO, cert-manager/issuer, Traefik e Longhorn ja precisam estar prontos.
     argocd.argoproj.io/sync-wave: "4"
+    # Sync falho (inclusive o hook PostSync bifrost-smoke) -> Alertmanager ->
+    # ponte Telegram (t_2e5798aa). Template/trigger em values/argocd.yaml.
+    notifications.argoproj.io/subscribe.on-sync-failed.alertmanager: ""
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:

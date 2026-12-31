@@ -28,15 +28,59 @@ const bifrostDataPV = "pvc-e4901394-ab3b-4cd0-b7e0-01e27781b96c"
 
 func bifrostResources(t *testing.T) []map[string]any {
 	t.Helper()
+	return loadYAMLDocs(t, bifrostResourceFiles(t)...)
+}
+
+// Arquivos de recurso do app (tudo menos o kustomization.yaml).
+func bifrostResourceFiles(t *testing.T) []string {
+	t.Helper()
 	dir := filepath.Join(fortunaArgoDir(t), "manifests", "bifrost")
 	paths, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) == 0 {
+	var out []string
+	for _, p := range paths {
+		if filepath.Base(p) != "kustomization.yaml" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
 		t.Fatal("manifests/bifrost has no manifests")
 	}
-	return loadYAMLDocs(t, paths...)
+	return out
+}
+
+func bifrostKustomization(t *testing.T) map[string]any {
+	t.Helper()
+	docs := loadYAMLDocs(t, filepath.Join(fortunaArgoDir(t), "manifests", "bifrost", "kustomization.yaml"))
+	if len(docs) != 1 || docs[0]["kind"] != "Kustomization" {
+		t.Fatalf("manifests/bifrost/kustomization.yaml must hold exactly one Kustomization")
+	}
+	return docs[0]
+}
+
+// Imagem efetiva do container bifrost depois do Kustomize: o deployment.yaml
+// traz so ghcr.io/vinny1892/bifrost:edge e o digest vem de images[] do
+// kustomization.yaml, unico campo que o Argo CD Image Updater reescreve
+// (t_2e5798aa). Mesma semantica do kustomize v5 (name:newTag@digest).
+func bifrostEffectiveImage(t *testing.T, base string) string {
+	t.Helper()
+	images, _ := dig(bifrostKustomization(t), "images").([]any)
+	if len(images) != 1 {
+		t.Fatalf("kustomization images must have exactly one entry (the bifrost app), got %d", len(images))
+	}
+	img := images[0]
+	name, _ := dig(img, "name").(string)
+	if name != "ghcr.io/vinny1892/bifrost" || dig(img, "newName") != nil {
+		t.Fatalf("kustomization image must be ghcr.io/vinny1892/bifrost without newName, got %v", img)
+	}
+	if !strings.HasPrefix(base, name+":") && base != name {
+		t.Fatalf("deployment image %q does not match the kustomization image name %s", base, name)
+	}
+	tag, _ := dig(img, "newTag").(string)
+	digest, _ := dig(img, "digest").(string)
+	return name + ":" + tag + "@" + digest
 }
 
 func TestBifrostApplicationIsRestricted(t *testing.T) {
@@ -90,7 +134,11 @@ func TestBifrostDeploymentHonorsRuntimeContract(t *testing.T) {
 		t.Fatalf("expected exactly one container, got %d", len(containers))
 	}
 	c := containers[0]
-	image, _ := dig(c, "image").(string)
+	base, _ := dig(c, "image").(string)
+	if base != "ghcr.io/vinny1892/bifrost:edge" {
+		t.Errorf("deployment image = %q, want ghcr.io/vinny1892/bifrost:edge (digest lives only in kustomization.yaml)", base)
+	}
+	image := bifrostEffectiveImage(t, base)
 	if !regexp.MustCompile(`^ghcr\.io/vinny1892/bifrost:(v0\.[0-9]+\.[0-9]+|edge)@sha256:[0-9a-f]{64}$`).MatchString(image) {
 		t.Errorf("image %q must be a ghcr.io/vinny1892/bifrost v0.x release or edge, pinned by digest", image)
 	}

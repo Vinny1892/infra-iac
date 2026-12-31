@@ -1,0 +1,33 @@
+# bifrost como Kustomize (t_2e5798aa, decisao do Vinicius em 31/12: deploy
+# automatico por Argo CD Image Updater + smoke PostSync + aviso de falha, sem
+# rollback automatico).
+#
+# - images[]: o UNICO lugar do digest do app. O Image Updater (ns argocd,
+#   ImageUpdater "bifrost") vigia ghcr.io/vinny1892/bifrost:edge, estrategia
+#   digest, e faz commit direto no master alterando so o `digest` abaixo
+#   (write-back `kustomization`, autor argocd-image-updater). Deploy manual
+#   continua possivel: PR trocando o digest aqui.
+# - smoke: scripts/smoke.py do Vinny1892/bifrost copiado VERBATIM do commit
+#   386e2fafbe51e70a4c94e282092f47a01adc71bd (merge do bifrost#14). O teste
+#   unitario trava o sha256 do arquivo; atualizar = copiar de novo e trocar o
+#   sha no teste.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - configmap.yaml
+  - deployment.yaml
+  - external-secret.yaml
+  - ingress.yaml
+  - middlewares.yaml
+  - networkpolicy.yaml
+  - pvc.yaml
+  - smoke-job.yaml
+configMapGenerator:
+  - name: bifrost-smoke-script
+    namespace: bifrost
+    files:
+      - smoke/smoke.py
+images:
+  - name: ghcr.io/vinny1892/bifrost
+    newTag: edge
+    digest: sha256:f188949348ee1909bde3493c1c922339a217646c86022e91a83d571810fb5ec7
