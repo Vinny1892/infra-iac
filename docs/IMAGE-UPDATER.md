@@ -96,17 +96,32 @@ O intervalo é o padrão de 2 min.
    - Log sem erro de auth e sem nenhuma Application processada.
    - Todas as Applications Synced/Healthy.
 
-## Rollback (rascunho; o runbook final é do Atlas, validado com drill no piloto)
+## Rollback
 
 **Da plataforma (este PR):**
 1. Abrir um PR revertendo o commit. Com prune, o root remove as Applications `argocd-image-updater` e `image-updater-config` e os dois AppProjects. Os finalizers removem Deployment e RBAC. A CRD tem a anotação `helm.sh/resource-policy: keep`; confira no drill se o Argo CD a respeita no prune. Se ela sair, os CRs `ImageUpdater` saem junto, o que não importa neste PR, porque ainda não existe nenhum.
 2. **Reaplicar o root anterior:** `kubectl apply -f root-app.yaml` da revisão revertida (o `deploy_root_app`). Sem isso, o root mantém `ignoreDifferences`, o que é inofensivo sem Updater mas diverge do Git.
 3. O ExternalSecret sai com a Application. O Secret fica (`deletionPolicy: Retain`) e pode ser apagado à mão, com registro no card.
 
-**De uma app (após o piloto):**
-- *Emergência (minutos):* pausar o Updater para a app (remover ou desabilitar o CR por PR; se o PR não couber, desligar o CR no cluster e registrar) e fazer patch da Application para a imagem anterior em `spec.source.kustomize.images`.
-- *Durável:* PR fixando a versão no CR (`allowTags` exato ou restrição semver), ou removendo o CR e fixando a imagem base no Git. Depois, limpar o override vivo da Application.
-- *App com migração* (render, Oráculo, bifrost): voltar a imagem não desfaz a migração. Use o snapshot Longhorn conforme o runbook da app.
+**De uma app (write-back `git`; validado no drill do bifrost, t_b8e3a37b, 01/01/2027):**
+1. **Pausa e digest anterior no mesmo PR** (`track: fast`): ponha `ignoreTags: ["*"]` no `commonUpdateSettings` do CR e troque o `images[].digest` do `kustomization.yaml` da app pelo anterior. O digest anterior está na mensagem do último commit do `argocd-image-updater` (`<antigo> -> <novo>`). O `ignoreTags: ["*"]` funciona com a estratégia `digest`: o log mostra `images_skipped=1` e nenhum `git push`.
+2. **Race (visto no drill):** as Applications da app e `image-updater-config` fazem refresh cada uma por conta própria (poll de ~3 min). No drill, o `bifrost` sincronizou 1m47s antes de o CR pausado chegar ao cluster. Se um ciclo do Updater cair entre o pod novo e a pausa, ele recoloca o `:edge`. Por isso, logo depois do merge, force o refresh do config com `kubectl -n argocd annotate app image-updater-config argocd.argoproj.io/refresh=normal --overwrite` (é só refresh, não hot patch). Confira `images_skipped=1` no log do controller antes de dar o rollback por concluído. Para não ter race nenhuma: PR de pausa primeiro, PR de digest depois.
+3. **Retorno:** um PR que só tira o `ignoreTags`. O Updater faz o commit de write-back no primeiro ciclo depois do sync do CR e leva ao `:edge` **atual**, que pode ser mais novo que o de antes do rollback (no drill foi).
+4. **Não faça:** `kubectl delete` do CR (o selfHeal recria), patch manual da Application, `--admin`.
+5. *App com migração* (render, Oráculo, bifrost): voltar a imagem não desfaz a migração. Use o snapshot Longhorn conforme o runbook da app.
+
+**Gotchas do drill:**
+- **Hook PostSync falho com auto-sync:** o Argo repete a operação (5 tentativas com backoff, ~10 min) e **segura revisões novas** até as tentativas acabarem. No drill, o commit `808a7b7` do Updater ficou OutOfSync de 00:33:51Z a 00:41:00Z. Ou seja, smoke vermelho atrasa o deploy seguinte em ~10 min.
+- Enquanto o digest do Git diverge do vivo (sync pendente), o Updater loga `Committing 1 parameter update(s)` a cada ciclo e o `lastUpdatedAt` avança, mas não faz `git push` se o arquivo já estiver certo. Não é loop de commit.
+
+**Tempos do drill (bifrost, 01/01/2027, sem migration entre os digests):**
+
+| Perna | PR verde | Merge | Pod Ready | Verde → Ready |
+|---|---|---|---|---|
+| Rollback #155 (`576e1e96` → `f1889493`) | 00:14:48Z | 00:15:28Z | 00:17:31Z | 2m43s (pausa ativa às 00:18:25Z; 6 ciclos seguidos sem reaplicar) |
+| Retorno #156 (despausa; commit `0810380` do Updater às 00:28:39Z → `576e1e96`) | 00:24:47Z | 00:25:04Z | 00:31:38Z | 6m51s (só o CR levou 3m32s para sincronizar) |
+
+Nas duas pernas o smoke PostSync ficou vermelho por uma causa **anterior ao drill**: `login -> 401` da conta `smoke@`, nos 3 digests (follow-up t_7c19d013).
 
 ## Riscos aceitos
 
