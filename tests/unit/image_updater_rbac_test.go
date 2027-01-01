@@ -202,7 +202,7 @@ func imageUpdaterRBACViolations(docs []map[string]any) []string {
 			names := rbacStrList(dig(r, "resourceNames"))
 			keys = append(keys, rbacRuleKeys(r)...)
 			if why := rbacEscalation(groups, resources, verbs); why != "" {
-				errf("%s: escalada %v/%v/%v: %s", where, groups, resources, verbs, why)
+				errf("%s: escalada %q/%q/%q: %s", where, groups, resources, verbs, why)
 			}
 			if m, ok := r.(map[string]any); ok {
 				for k := range m {
