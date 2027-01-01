@@ -78,6 +78,73 @@ func imageUpdaterRBACDocs(t *testing.T) []map[string]any {
 	return docs
 }
 
+// imageUpdaterRoleAllowlist e a Role principal inteira, regra a regra, no
+// formato de rbacRuleKeys (apiGroup|resource|verbo|resourceNames). Escrita a
+// mao de proposito: ler do rbac.yaml tornaria o teste tautologico. Qualquer
+// regra, verbo, recurso ou resourceName a mais (ou a menos) e FAIL; mudar a
+// Role exige mudar esta lista no mesmo PR, com a linha do codigo da v1.4.1 que
+// justifica (t_0c70d17d). Fonte de cada regra: comentario do rbac.yaml.
+var imageUpdaterRoleAllowlist = []string{
+	"|secrets|get|" + imageUpdaterGitSecret + "," + imageUpdaterGhcrSecret,
+	"|events|create|",
+	"argocd-image-updater.argoproj.io|imageupdaters|get|",
+	"argocd-image-updater.argoproj.io|imageupdaters|list|",
+	"argocd-image-updater.argoproj.io|imageupdaters|watch|",
+	"argocd-image-updater.argoproj.io|imageupdaters|update|",
+	"argocd-image-updater.argoproj.io|imageupdaters/finalizers|update|",
+	"argocd-image-updater.argoproj.io|imageupdaters/status|get|",
+	"argocd-image-updater.argoproj.io|imageupdaters/status|update|",
+	"argoproj.io|applications|get|",
+	"argoproj.io|applications|list|",
+	"argoproj.io|applications|watch|",
+}
+
+// Campos que uma regra de Role pode ter. nonResourceURLs (ou campo novo do
+// RBAC) nao existe numa Role valida e fica fora do cruzamento abaixo.
+var rbacRuleFields = []string{"apiGroups", "resources", "verbs", "resourceNames"}
+
+// rbacRuleKeys expande uma regra no produto apiGroup x resource x verbo, com
+// resourceNames ordenados e juntados: duas regras equivalentes escritas de
+// jeitos diferentes viram as mesmas chaves.
+func rbacRuleKeys(r any) []string {
+	names := slices.Clone(rbacStrList(dig(r, "resourceNames")))
+	sort.Strings(names)
+	var out []string
+	for _, g := range rbacStrList(dig(r, "apiGroups")) {
+		for _, res := range rbacStrList(dig(r, "resources")) {
+			for _, v := range rbacStrList(dig(r, "verbs")) {
+				out = append(out, strings.Join([]string{g, res, v, strings.Join(names, ",")}, "|"))
+			}
+		}
+	}
+	return out
+}
+
+// rbacEscalation devolve por que uma regra permite escalar para fora do que a
+// Role declara (vale para toda Role do render, inclusive a de leader-election
+// do chart): escrever RBAC, bind/escalate/impersonate, pedir token de outro SA
+// ou entrar em pods do Argo.
+func rbacEscalation(groups, resources, verbs []string) string {
+	for _, v := range verbs {
+		if slices.Contains([]string{"bind", "escalate", "impersonate"}, v) {
+			return fmt.Sprintf("verbo %q concede permissao que a Role nao tem", v)
+		}
+	}
+	for _, g := range groups {
+		for _, res := range resources {
+			switch {
+			case g == "rbac.authorization.k8s.io" && slices.Contains([]string{"roles", "rolebindings", "clusterroles", "clusterrolebindings"}, res):
+				return fmt.Sprintf("RBAC em %s permite auto-escalar", res)
+			case g == "" && res == "serviceaccounts/token":
+				return "serviceaccounts/token da token de argocd-server/application-controller"
+			case g == "" && slices.Contains([]string{"pods/exec", "pods/attach", "pods/portforward", "pods/proxy", "serviceaccounts"}, res):
+				return fmt.Sprintf("%s entra nos pods/SAs do Argo", res)
+			}
+		}
+	}
+	return ""
+}
+
 func rbacStrList(v any) []string {
 	items, _ := v.([]any)
 	out := make([]string, 0, len(items))
@@ -128,10 +195,22 @@ func imageUpdaterRBACViolations(docs []map[string]any) []string {
 			}
 		}
 		rules, _ := dig(d, "rules").([]any)
+		var keys []string
 		for i, r := range rules {
 			where := fmt.Sprintf("Role %s regra %d", name, i)
 			groups, resources, verbs := rbacStrList(dig(r, "apiGroups")), rbacStrList(dig(r, "resources")), rbacStrList(dig(r, "verbs"))
 			names := rbacStrList(dig(r, "resourceNames"))
+			keys = append(keys, rbacRuleKeys(r)...)
+			if why := rbacEscalation(groups, resources, verbs); why != "" {
+				errf("%s: escalada %v/%v/%v: %s", where, groups, resources, verbs, why)
+			}
+			if m, ok := r.(map[string]any); ok {
+				for k := range m {
+					if !slices.Contains(rbacRuleFields, k) {
+						errf("%s: campo %q fora de %v", where, k, rbacRuleFields)
+					}
+				}
+			}
 			if slices.Contains(groups, "*") || slices.Contains(resources, "*") || slices.Contains(verbs, "*") {
 				errf("%s: curinga em %v/%v/%v", where, groups, resources, verbs)
 			}
@@ -165,6 +244,20 @@ func imageUpdaterRBACViolations(docs []map[string]any) []string {
 							errf("%s: %s em %s; write-back git so le Applications (patch no root k3s-oci-apps = cluster-admin)", where, v, res)
 						}
 					}
+				}
+			}
+		}
+		if name == imageUpdaterSA {
+			// Allowlist exata: proibicoes acima explicam o porque, esta pega o
+			// que ninguem pensou em proibir (t_0c70d17d: token, exec, bind).
+			for _, k := range keys {
+				if !slices.Contains(imageUpdaterRoleAllowlist, k) {
+					errf("Role %s: %q fora da allowlist exata (apiGroup|resource|verbo|resourceNames)", name, k)
+				}
+			}
+			for _, k := range imageUpdaterRoleAllowlist {
+				if !slices.Contains(keys, k) {
+					errf("Role %s: falta %q da allowlist; sem ela o Updater quebra com forbidden", name, k)
 				}
 			}
 		}
@@ -205,13 +298,15 @@ func TestImageUpdaterRBACSecretsOnlyByName(t *testing.T) {
 		t.Fatal("Role argocd-image-updater ausente")
 		return nil
 	}
-	withRules := func(extra ...map[string]any) []map[string]any {
+	withRulesOn := func(roleName string, extra ...map[string]any) []map[string]any {
 		raw, err := yaml.Marshal(docs)
 		require.NoError(t, err)
 		var cp []map[string]any
 		require.NoError(t, yaml.Unmarshal(raw, &cp))
+		found := false
 		for _, d := range cp {
-			if d["kind"] == "Role" && dig(d, "metadata", "name") == imageUpdaterSA {
+			if d["kind"] == "Role" && dig(d, "metadata", "name") == roleName {
+				found = true
 				rules := d["rules"].([]any)
 				for _, e := range extra {
 					rules = append(rules, e)
@@ -219,8 +314,10 @@ func TestImageUpdaterRBACSecretsOnlyByName(t *testing.T) {
 				d["rules"] = rules
 			}
 		}
+		require.True(t, found, "Role %s ausente do render", roleName)
 		return cp
 	}
+	withRules := func(extra ...map[string]any) []map[string]any { return withRulesOn(imageUpdaterSA, extra...) }
 	rule := func(groups, resources, verbs, names []any) map[string]any {
 		r := map[string]any{"apiGroups": groups, "resources": resources, "verbs": verbs}
 		if names != nil {
@@ -228,6 +325,24 @@ func TestImageUpdaterRBACSecretsOnlyByName(t *testing.T) {
 		}
 		return r
 	}
+	// Troca os verbos da regra principal que cobre resource.
+	withVerbs := func(resource string, verbs ...any) []map[string]any {
+		cp := withRules()
+		hit := 0
+		for _, d := range cp {
+			if d["kind"] == "Role" && dig(d, "metadata", "name") == imageUpdaterSA {
+				for _, r := range d["rules"].([]any) {
+					if slices.Equal(rbacStrList(dig(r, "resources")), []string{resource}) {
+						r.(map[string]any)["verbs"] = verbs
+						hit++
+					}
+				}
+			}
+		}
+		require.Equal(t, 1, hit, "regra de %s na Role principal", resource)
+		return cp
+	}
+	const leaderRole = "argocd-image-updater-leader-election-role"
 	require.NotNil(t, role())
 	for _, tc := range []struct {
 		name string
@@ -247,6 +362,19 @@ func TestImageUpdaterRBACSecretsOnlyByName(t *testing.T) {
 			"metadata": map[string]any{"name": imageUpdaterSA, "namespace": "argocd"}, "rules": []any{}}), "aparece 2 vezes"},
 		{"ClusterRole", append(withRules(), map[string]any{"kind": "ClusterRole", "_source": "chart",
 			"metadata": map[string]any{"name": imageUpdaterSA}}), "so tem RBAC em argocd"},
+		// t_0c70d17d: sobreviventes do re-QA t_e243072f (X3-X5) + allowlist exata.
+		{"X3 token de outro SA", withRules(rule([]any{""}, []any{"serviceaccounts/token"}, []any{"create"}, nil)), "serviceaccounts/token da token"},
+		{"X4 exec nos pods do Argo", withRules(rule([]any{""}, []any{"pods/exec"}, []any{"create"}, nil)), "pods/exec entra"},
+		{"X5 escrita em roles/rolebindings", withRules(rule([]any{"rbac.authorization.k8s.io"}, []any{"roles", "rolebindings"}, []any{"create", "update", "bind", "escalate"}, nil)), "escalada"},
+		{"X5b roles sem bind/escalate", withRules(rule([]any{"rbac.authorization.k8s.io"}, []any{"rolebindings"}, []any{"create"}, nil)), "RBAC em rolebindings permite auto-escalar"},
+		{"X5c impersonate", withRules(rule([]any{""}, []any{"serviceaccounts"}, []any{"impersonate"}, nil)), `verbo "impersonate"`},
+		{"leitura appprojects (fora da allowlist)", withRules(rule([]any{"argoproj.io"}, []any{"appprojects"}, []any{"get"}, nil)), "fora da allowlist exata"},
+		{"verbo extra em regra existente", withVerbs("imageupdaters", "get", "list", "watch", "update", "delete"), `imageupdaters|delete|" fora da allowlist`},
+		{"verbo a menos", withVerbs("imageupdaters", "get", "list", "update"), `falta "argocd-image-updater.argoproj.io|imageupdaters|watch|"`},
+		{"nonResourceURLs", withRules(map[string]any{"nonResourceURLs": []any{"/metrics"}, "verbs": []any{"get"}}), `campo "nonResourceURLs"`},
+		{"leader-election com rolebindings", withRulesOn(leaderRole, rule([]any{"rbac.authorization.k8s.io"}, []any{"rolebindings"}, []any{"create"}, nil)), "Role " + leaderRole + " regra"},
+		{"leader-election com pods/exec", withRulesOn(leaderRole, rule([]any{""}, []any{"pods/exec"}, []any{"create"}, nil)), "pods/exec entra"},
+		{"leader-election com token", withRulesOn(leaderRole, rule([]any{""}, []any{"serviceaccounts/token"}, []any{"create"}, nil)), "serviceaccounts/token da token"},
 	} {
 		v := imageUpdaterRBACViolations(tc.docs)
 		require.NotEmpty(t, v, "mutacao sobreviveu: %s", tc.name)
