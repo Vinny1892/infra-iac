@@ -10,3 +10,24 @@ Type=oneshot
 ExecStart=/usr/local/sbin/regulus-zram-ctl reconcile
 Nice=-5
 TimeoutStartSec=15min
+# ZR_ROOT/ZR_NOW existem so para o teste em fake root (B2, Troia t_3bf212ea)
+UnsetEnvironment=ZR_ROOT ZR_NOW
+# Estado: /var/lib/regulus-zram (abort persistente) e /run/regulus-zram (device
+# rastreado + status). O runtime dir PRECISA sobreviver ao fim de cada oneshot:
+# sem Preserve o systemd apagaria o registro do device a cada execucao.
+StateDirectory=regulus-zram
+StateDirectoryMode=0755
+RuntimeDirectory=regulus-zram
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+# Sandbox (B4). NAO usar PrivateDevices, ProtectKernelModules nem
+# ProtectKernelTunables: quebram /dev/zramN, modprobe e /sys/block/zramN.
+NoNewPrivileges=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/regulus-zram /run/regulus-zram
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_MODULE

@@ -61,7 +61,7 @@ check "S2 sem swapon" '[ "$(ncalls swapon)" = 0 ]'
 # --- S3 ativacao com guard
 setup; activate
 check "S3 ativou zram1" '[ "$(st state)" = activated ] && grep -q "^/dev/zram1" "$ZR_ROOT/proc/swaps"'
-check "S3 device rastreado" '[ "$(cat "$ZR_ROOT/var/lib/regulus-zram/device")" = zram1 ]'
+check "S3 device rastreado" '[ "$(cat "$ZR_ROOT/run/regulus-zram/device")" = zram1 ]'
 check "S3 zramctl --find --size 512M" 'grep -q "zramctl --find --size 512M --algorithm zstd" "$CALLS"'
 
 # --- S4 revert com RAM insuficiente: nunca swapoff
@@ -104,22 +104,22 @@ check "S8 gap de 150 s -> sem swapoff" '[ "$(ncalls swapoff)" = 0 ]'
 setup; activate; used 300; mem 1800
 echo 4096 > "$ZR_ROOT/sys/fs/cgroup/kubepods.slice/memory.swap.current"
 tick
-check "S9 pod_swap -> abort gravado" 'grep -q pod_swap "$ZR_ROOT/run/regulus-zram/abort"'
+check "S9 pod_swap -> abort gravado" 'grep -q pod_swap "$ZR_ROOT/var/lib/regulus-zram/abort"'
 check "S9 efetivo absent mesmo com desired=present" '[ "$(st effective)" = absent ]'
 check "S9 drenagem guardada (1800 < 300+1536): sem swapoff" '[ "$(ncalls swapoff)" = 0 ] && [ "$(st state)" = draining_blocked ]'
 mem 2000; for i in 1 2 3 4 5; do tick; done
 check "S9 com folga drena sozinho" '[ "$(ncalls swapoff)" = 1 ]'
-check "S9 clear-abort permitido depois de drenar" 'run clear-abort >/dev/null && [ ! -f "$ZR_ROOT/run/regulus-zram/abort" ]'
+check "S9 clear-abort permitido depois de drenar" 'run clear-abort >/dev/null && [ ! -f "$ZR_ROOT/var/lib/regulus-zram/abort" ]'
 
 # --- S10 guard perdido com device ativo
 setup; activate; used 100; mem 4000
 echo max > "$ZR_ROOT/sys/fs/cgroup/kubepods.slice/memory.swap.max"; tick
-check "S10 guard_lost -> abort" 'grep -q guard_lost "$ZR_ROOT/run/regulus-zram/abort"'
+check "S10 guard_lost -> abort" 'grep -q guard_lost "$ZR_ROOT/var/lib/regulus-zram/abort"'
 
 # --- S11 swap-in sustentado
 setup; activate; used 200; mem 4000
 p=0; for i in 1 2 3 4 5 6; do p=$((p+1000)); printf 'pswpin %s\npswpout 0\n' $p > "$ZR_ROOT/proc/vmstat"; tick; done
-check "S11 swapin_sustained -> abort" 'grep -q swapin_sustained "$ZR_ROOT/run/regulus-zram/abort"'
+check "S11 swapin_sustained -> abort" 'grep -q swapin_sustained "$ZR_ROOT/var/lib/regulus-zram/abort"'
 
 # --- S12 swapoff falha: preserva device, sem reset
 setup; activate; used 100; mem 4000; desired absent; touch "$ZR_ROOT/swapoff_fails"
@@ -152,6 +152,78 @@ check "S15 guard de pods declara MemorySwapMax=0" 'grep -qx "MemorySwapMax=0" "$
 DEPLOY="$ROOT/oci/tenancy/regulus/us_ashburn_1/applications/k3s/deploy.sh"
 check "S15 deploy.sh zram-ctl so mira a vm-regulus" 'awk "/^install_zram_ctl\\(\\)/,/^}/" "$DEPLOY" | grep -q "get_vm_ip" && ! awk "/^install_zram_ctl\\(\\)/,/^}/" "$DEPLOY" | grep -q "danebola_ip"'
 check "S15 uninstall do deploy.sh passa pelo uninstall-check" 'awk "/^install_zram_ctl\\(\\)/,/^}/" "$DEPLOY" | grep -q "uninstall-check"'
+
+# --- S16 (M1, Troia t_3bf212ea) numericos do desired.env: octal/overflow nao furam piso nem teto
+setenv() { sed -i "s/^$1=.*/$1=$2/" "$ZR_ROOT/etc/regulus-zram/desired.env"; grep -q "^$1=" "$ZR_ROOT/etc/regulus-zram/desired.env" || echo "$1=$2" >> "$ZR_ROOT/etc/regulus-zram/desired.env"; }
+setup; activate; used 900; mem 2000; desired absent; setenv RESERVE_MIB 02000
+for i in 1 2 3 4 5 6 7; do tick; done
+check "S16 RESERVE_MIB=02000 (octal) nao vira reserva de 1024: sem swapoff com 2000 < 900+1536" '[ "$(ncalls swapoff)" = 0 ] && [ "$(st state)" = draining_blocked ]'
+setup; activate; used 900; mem 1000; desired absent; setenv RESERVE_MIB 18446744073709551615
+for i in 1 2 3 4 5 6 7; do tick; done
+check "S16 RESERVE_MIB=18446744073709551615 (overflow) nao pula o piso: sem swapoff" '[ "$(ncalls swapoff)" = 0 ]'
+check "S16 overflow nao gera erro de expressao inteira" '! grep -q "integer expression" "$T/log"'
+setup; setenv ZRAM_SIZE_MIB 99999999999999999999; activate
+check "S16 ZRAM_SIZE_MIB=99999999999999999999 -> default 512M (teto nao pulado)" 'grep -q "zramctl --find --size 512M" "$CALLS" && ! grep -q "9999" "$CALLS"'
+setup; setenv ZRAM_SIZE_MIB 08; activate
+check "S16 ZRAM_SIZE_MIB=08 (zero a esquerda) -> default 512M" 'grep -q "zramctl --find --size 512M" "$CALLS"'
+setup; activate; used 900; mem 2000; desired absent; setenv RESERVE_MIB 08
+for i in 1 2 3 4 5 6; do tick; done
+check "S16 RESERVE_MIB=08 -> default 1536: sem swapoff" '[ "$(ncalls swapoff)" = 0 ]'
+setup; activate; used 900; mem 3000; desired absent; setenv READ_MIN_GAP 0; setenv READ_MAX_GAP 999999
+tick; tick; tick 150; tick; tick
+check "S16 READ_MAX_GAP=999999 nao aceita buraco de 150 s (teto 90)" '[ "$(ncalls swapoff)" = 0 ]'
+setup; activate; used 900; mem 3000; desired absent; setenv READ_MIN_GAP 1
+for i in 1 2 3 4 5 6 7; do tick 10; done
+check "S16 READ_MIN_GAP=1 nao aceita leituras a cada 10 s (piso 50)" '[ "$(ncalls swapoff)" = 0 ]'
+setup; activate; used 200; mem 4000; setenv SWAPIN_ABORT_PAGES_PER_MIN 999999; setenv SWAPIN_ABORT_READS 999999
+p=0; for i in 1 2 3 4 5 6; do p=$((p+1000)); printf 'pswpin %s\npswpout 0\n' $p > "$ZR_ROOT/proc/vmstat"; tick; done
+check "S16 limiares de swap-in nao afrouxam por config (teto 256 pag/5 leituras)" '[ -n "$(st abort)" ] && [ "$(st effective)" = absent ]'
+
+# --- S17 (M2) reboot: device de outro dono com o mesmo nome nunca e drenado/resetado
+reboot_host() {  # /run e tmpfs e o zram e volatil; /var/lib persiste
+  rm -rf "${ZR_ROOT:?}/run"; mkdir -p "$ZR_ROOT/run"
+  head -n1 "$ZR_ROOT/proc/swaps" > "$ZR_ROOT/proc/swaps.n" && mv "$ZR_ROOT/proc/swaps.n" "$ZR_ROOT/proc/swaps"
+  rm -rf "${ZR_ROOT:?}/sys/block/"*
+  printf 'pswpin 0\npswpout 0\n' > "$ZR_ROOT/proc/vmstat"
+}
+foreign_zram() { mkdir -p "$ZR_ROOT/sys/block/$1"; printf '/dev/%s\tpartition\t524284\t102400\t5\n' "$1" >> "$ZR_ROOT/proc/swaps"; }
+setup; activate; used 100; mem 4000
+reboot_host; foreign_zram zram1; : > "$CALLS"; desired absent
+for i in 1 2 3 4 5 6 7; do tick; done
+check "S17 reboot + zram1 de terceiro: zero swapoff" '[ "$(ncalls swapoff)" = 0 ]'
+check "S17 reboot + zram1 de terceiro: zero reset" '! grep -q "zramctl --reset" "$CALLS"'
+check "S17 reboot: nada rastreado -> idle" '[ "$(st state)" = idle ] && [ -z "$(st device)" ]'
+check "S17 nada de device rastreado em /var/lib (persistente)" '[ ! -e "$ZR_ROOT/var/lib/regulus-zram/device" ]'
+setup; activate
+check "S17 device rastreado gravado em /run/regulus-zram/device" '[ "$(cat "$ZR_ROOT/run/regulus-zram/device" 2>/dev/null)" = zram1 ]'
+setup; mkdir -p "$ZR_ROOT/var/lib/regulus-zram"; echo zram1 > "$ZR_ROOT/var/lib/regulus-zram/device"; foreign_zram zram1
+for i in 1 2 3 4 5 6; do tick; done
+check "S17 arquivo legado /var/lib/.../device e ignorado (sem swapoff/reset)" '[ "$(ncalls swapoff)" = 0 ] && ! grep -q "zramctl --reset" "$CALLS"'
+
+# --- S18 (M3) abort persiste ao reboot; so clear-abort rearma
+setup; activate; used 300; mem 4000
+echo 4096 > "$ZR_ROOT/sys/fs/cgroup/kubepods.slice/memory.swap.current"; tick
+check "S18 abort gravado em /var/lib/regulus-zram/abort" 'grep -q pod_swap "$ZR_ROOT/var/lib/regulus-zram/abort" 2>/dev/null'
+echo 0 > "$ZR_ROOT/sys/fs/cgroup/kubepods.slice/memory.swap.current"
+for i in 1 2 3 4 5; do tick; done
+check "S18 drenou pelo caminho guardado" '[ "$(ncalls swapoff)" = 1 ]'
+reboot_host; : > "$CALLS"
+for i in 1 2 3; do tick; done
+check "S18 reboot com desired=present NAO reativa (sem swapon)" '[ "$(ncalls swapon)" = 0 ] && [ "$(st effective)" = absent ]'
+check "S18 status mostra o abort depois do reboot" '[ -n "$(st abort)" ]'
+run clear-abort >/dev/null; tick
+check "S18 so clear-abort rearma: ativa de novo" '[ "$(ncalls swapon)" = 1 ] && [ ! -f "$ZR_ROOT/var/lib/regulus-zram/abort" ]'
+
+# --- S19 endurecimento (baixos B1, B2, B4, B5 da Troia)
+SVC="$DIR/regulus-zram-ctl.service"
+check "S19/B2 unit limpa ZR_ROOT/ZR_NOW" 'grep -qx "UnsetEnvironment=ZR_ROOT ZR_NOW" "$SVC"'
+check "S19/B4 unit com NoNewPrivileges, PrivateNetwork, IPAddressDeny e ProtectSystem=strict" 'grep -qx "NoNewPrivileges=yes" "$SVC" && grep -qx "PrivateNetwork=yes" "$SVC" && grep -qx "IPAddressDeny=any" "$SVC" && grep -qx "ProtectSystem=strict" "$SVC"'
+check "S19/B4 capabilities so SYS_ADMIN e SYS_MODULE" 'grep -qx "CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_MODULE" "$SVC"'
+check "S19/B4 /run/regulus-zram preservado entre execucoes (device rastreado)" 'grep -qx "RuntimeDirectory=regulus-zram" "$SVC" && grep -qx "RuntimeDirectoryPreserve=yes" "$SVC" && grep -qx "StateDirectory=regulus-zram" "$SVC"'
+check "S19/B4 sem PrivateDevices/ProtectKernelModules/ProtectKernelTunables (quebram zram/modprobe)" '! grep -qE "^(PrivateDevices|ProtectKernelModules|ProtectKernelTunables)=" "$SVC"'
+ZFN=$(awk "/^install_zram_ctl\\(\\)/,/^}/" "$DEPLOY")
+check "S19/B1 payload sem caminho fixo em /tmp e com sha256 conferido no remoto" '! grep -q "/tmp/regulus-zram" <<<"$ZFN" && grep -q "sha256sum -c" <<<"$ZFN" && grep -q "sudo bash -s --" <<<"$ZFN"'
+check "S19/B5 uninstall tambem recusa a danebola" '[ "$(grep -c "danebola vedada" <<<"$ZFN")" -ge 2 ]'
 
 printf '\n%s ok, %s falhas\n' "$pass" "$fail"
 [ "$fail" = 0 ]

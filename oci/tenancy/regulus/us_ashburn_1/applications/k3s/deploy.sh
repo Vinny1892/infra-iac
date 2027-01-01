@@ -1368,7 +1368,7 @@ upgrade_k3s_node() {
 # Nada aqui para/remove swap unit (nao existe) nem chama swapoff.
 # Instalar e mudanca de producao: exige gate Leo + revisao Troia (root no host).
 install_zram_ctl() {
-  local action="${1:-install}" vm_ip port dir payload
+  local action="${1:-install}" vm_ip port dir payload sum
   dir="$SCRIPT_DIR/scripts/regulus-zram"
   vm_ip=$( (cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip) )
   if [ -z "${vm_ip:-}" ]; then
@@ -1380,6 +1380,7 @@ install_zram_ctl() {
   if [ "$action" = uninstall ]; then
     ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" "sudo bash -s" <<'REMOTE'
 set -euo pipefail
+[ "$(hostname -s)" != danebola ] || { echo "ERROR: danebola vedada" >&2; exit 1; }
 /usr/local/sbin/regulus-zram-ctl uninstall-check
 systemctl disable --now regulus-zram-ctl.timer
 rm -f /etc/systemd/system/regulus-zram-ctl.timer /etc/systemd/system/regulus-zram-ctl.service \
@@ -1389,13 +1390,21 @@ echo "regulus-zram-ctl removido; guard kubepods.slice mantido (remocao e decisao
 REMOTE
     return
   fi
+  # Payload vai como argumento do bash root (B1, Troia t_3bf212ea): nada passa
+  # por caminho fixo em /tmp gravavel pelo usuario SSH; o root decodifica num
+  # mktemp -d proprio e confere o sha256 calculado aqui antes de extrair.
+  # base64 e sha256 hex nao tem aspas simples: nao injetam no comando remoto.
   payload=$(tar -C "$dir" -czf - regulus-zram-ctl regulus-zram-ctl.service regulus-zram-ctl.timer \
     desired.env kubepods-noswap.conf | base64 -w0)
+  sum=$(printf '%s' "$payload" | base64 --decode | sha256sum | cut -d' ' -f1)
   ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" \
-    "printf '%s' '$payload' | base64 --decode > /tmp/regulus-zram.tgz && sudo bash -s" <<'REMOTE'
+    "sudo bash -s -- '$payload' '$sum'" <<'REMOTE'
 set -euo pipefail
 [ "$(hostname -s)" != danebola ] || { echo "ERROR: danebola vedada" >&2; exit 1; }
-t=$(mktemp -d); tar -C "$t" -xzf /tmp/regulus-zram.tgz; rm -f /tmp/regulus-zram.tgz
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+printf '%s' "$1" | base64 --decode > "$t/p.tgz"
+printf '%s  %s\n' "$2" "$t/p.tgz" | sha256sum -c --quiet - || { echo "ERROR: sha256 do payload diverge" >&2; exit 1; }
+tar -C "$t" -xzf "$t/p.tgz"
 install -m 755 "$t/regulus-zram-ctl" /usr/local/sbin/regulus-zram-ctl
 install -d -m 755 /etc/regulus-zram /etc/systemd/system/kubepods.slice.d
 install -m 644 "$t/desired.env" /etc/regulus-zram/desired.env
