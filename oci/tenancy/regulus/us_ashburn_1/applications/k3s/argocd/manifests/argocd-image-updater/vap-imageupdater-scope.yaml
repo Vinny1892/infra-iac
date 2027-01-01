@@ -1,0 +1,100 @@
+# Trava de escopo dos CRs ImageUpdater NA ADMISSAO (pentest t_52ff7cea, B1;
+# t_49987ae2). A trava de PR (TestImageUpdaterCR*, #150) mora no mesmo repo
+# que os CRs: com 0 aprovacoes, um PR afrouxa o teste e o CR juntos. Esta
+# politica fica no project de plataforma oci-image-updater (Application
+# argocd-image-updater), fora de image-updater-config: um CR fora do desenho e
+# recusado pelo apiserver, venha do Argo CD ou de kubectl.
+#
+# O que um CR precisa para passar:
+#   - namespace argocd;
+#   - todo applicationRefs[].namePattern em variables.allowedApps (nome exato
+#     da Application; hoje bifrost e render). App nova = PR de plataforma aqui;
+#   - sem useAnnotations (legado), sem writeBackConfig por ref e sem pullSecret
+#     em nenhum nivel (credencial so pelo registries.conf);
+#   - toda imagem em ghcr.io/vinny1892/, inclusive manifestTargets.kustomize;
+#     manifestTargets.helm/plugin proibidos;
+#   - spec.writeBackConfig exatamente: method
+#     git:secret:argocd/argocd-image-updater-git, repository do infra-iac,
+#     writeBackTarget kustomization (sem `:<path>`), branch em
+#     variables.allowedBranches e sem pullRequest.
+#     allowedBranches muda junto com a decisao do A1 (write-back em branch).
+#
+# So CREATE/UPDATE do recurso principal: o status do controller vai pelo
+# subresource imageupdaters/status, que nao casa. DELETE passa (pausar = apagar
+# o arquivo). failurePolicy Fail: se a politica nao avaliar, o CR nao entra.
+# Provado antes do merge com dry-run de servidor numa copia ligada so a um
+# namespace descartavel: bifrost.yaml e render.yaml aceitos; namePattern
+# longhorn, imageName docker.io/..., write-back argocd, helmvalues,
+# kustomization:/..., pullSecret e useAnnotations recusados.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: image-updater-cr-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["argocd-image-updater.argoproj.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["imageupdaters"]
+  variables:
+    - name: allowedApps
+      expression: "['bifrost', 'render']"
+    - name: allowedBranches
+      expression: "['master']"
+    - name: imagePrefix
+      expression: "'ghcr.io/vinny1892/'"
+    - name: refs
+      expression: "has(object.spec.applicationRefs) ? object.spec.applicationRefs : []"
+  validations:
+    - expression: "object.metadata.namespace == 'argocd'"
+      message: ImageUpdater so no namespace argocd
+    - expression: >-
+        size(variables.refs) > 0 &&
+        variables.refs.all(r, r.namePattern in variables.allowedApps)
+      message: applicationRefs[].namePattern fora da allowlist (bifrost, render); app nova e PR de plataforma nesta VAP
+    - expression: >-
+        variables.refs.all(r,
+        (!has(r.useAnnotations) || r.useAnnotations == false) &&
+        !has(r.writeBackConfig))
+      message: useAnnotations e writeBackConfig por applicationRef sao proibidos
+    - expression: >-
+        variables.refs.all(r, has(r.images) && size(r.images) > 0 &&
+        r.images.all(i, i.imageName.startsWith(variables.imagePrefix)))
+      message: toda imagem precisa estar em ghcr.io/vinny1892/
+    - expression: >-
+        variables.refs.all(r, !has(r.images) || r.images.all(i,
+        !has(i.manifestTargets) || (
+        !has(i.manifestTargets.helm) && !has(i.manifestTargets.plugin) &&
+        (!has(i.manifestTargets.kustomize) ||
+        i.manifestTargets.kustomize.name.startsWith(variables.imagePrefix)))))
+      message: manifestTargets helm/plugin proibidos; kustomize.name so em ghcr.io/vinny1892/
+    - expression: >-
+        !(has(object.spec.commonUpdateSettings) && has(object.spec.commonUpdateSettings.pullSecret)) &&
+        variables.refs.all(r,
+        !(has(r.commonUpdateSettings) && has(r.commonUpdateSettings.pullSecret)) &&
+        (!has(r.images) || r.images.all(i,
+        !(has(i.commonUpdateSettings) && has(i.commonUpdateSettings.pullSecret)))))
+      message: pullSecret proibido; a credencial do ghcr vem do registries.conf
+    - expression: >-
+        has(object.spec.writeBackConfig) &&
+        has(object.spec.writeBackConfig.method) &&
+        object.spec.writeBackConfig.method == 'git:secret:argocd/argocd-image-updater-git' &&
+        has(object.spec.writeBackConfig.gitConfig) &&
+        has(object.spec.writeBackConfig.gitConfig.repository) &&
+        object.spec.writeBackConfig.gitConfig.repository == 'git@github.com:Vinny1892/infra-iac.git' &&
+        has(object.spec.writeBackConfig.gitConfig.writeBackTarget) &&
+        object.spec.writeBackConfig.gitConfig.writeBackTarget == 'kustomization' &&
+        has(object.spec.writeBackConfig.gitConfig.branch) &&
+        object.spec.writeBackConfig.gitConfig.branch in variables.allowedBranches &&
+        !has(object.spec.writeBackConfig.gitConfig.pullRequest)
+      message: writeBackConfig tem de ser git:secret:argocd/argocd-image-updater-git no infra-iac, writeBackTarget kustomization, branch permitida e sem pullRequest
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: image-updater-cr-scope
+spec:
+  policyName: image-updater-cr-scope
+  validationActions: ["Deny"]

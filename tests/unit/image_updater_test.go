@@ -117,9 +117,17 @@ func TestImageUpdaterRenderFitsMinimalProject(t *testing.T) {
 	controller, _ := imageUpdaterApps(t)
 	project := imageUpdaterProject(t, "oci-image-updater")
 
-	require.Equal(t, []string{"apiextensions.k8s.io/CustomResourceDefinition"}, groupKinds(dig(project, "spec", "clusterResourceWhitelist")))
+	// VAP/Binding e NetworkPolicy vem de manifests/argocd-image-updater
+	// (t_49987ae2), nao do chart: o loop abaixo recusa qualquer kind de cluster
+	// do render que nao seja a CRD.
+	require.Equal(t, []string{
+		"admissionregistration.k8s.io/ValidatingAdmissionPolicy",
+		"admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding",
+		"apiextensions.k8s.io/CustomResourceDefinition",
+	}, groupKinds(dig(project, "spec", "clusterResourceWhitelist")))
 	require.Equal(t, []string{
 		"/ConfigMap", "/ServiceAccount", "apps/Deployment", "external-secrets.io/ExternalSecret",
+		"networking.k8s.io/NetworkPolicy",
 		"rbac.authorization.k8s.io/Role", "rbac.authorization.k8s.io/RoleBinding",
 	}, groupKinds(dig(project, "spec", "namespaceResourceWhitelist")))
 	require.ElementsMatch(t, []string{"argoproj.io/AppProject", "argoproj.io/Application", "argoproj.io/ApplicationSet"},
@@ -794,38 +802,45 @@ func TestImageUpdaterWatchesOnlyItsNamespace(t *testing.T) {
 	require.Equal(t, false, dig(values, "createClusterRoles"))
 }
 
-// O root ignora o override que o write-back argocd grava e respeita isso no
-// sync; sem isto o selfHeal do root desfaz o Updater. A ordem do arquivo
-// continua travada por TestOCIRootAppLeavesDefaultBeforeLockingIt.
-func TestOCIRootAppIgnoresImageUpdaterOverride(t *testing.T) {
+// Pentest t_52ff7cea, M1 (t_49987ae2): com write-back git nada legitimo grava
+// spec.source.kustomize.images, e o ignoreDifferences que o write-back argocd
+// exigia virou uma porta: quem tem patch em Application trocava a imagem de
+// bifrost/render por qualquer registry sem o root reverter nem o Git mostrar.
+// O root nao pode ignorar NENHUM campo de Application/AppProject (qualquer
+// campo ignorado e um override fora do Git que o selfHeal nao desfaz), em
+// nenhuma forma: jsonPointers, jqPathExpressions ou managedFieldsManagers. A
+// ordem do arquivo continua travada por TestOCIRootAppLeavesDefaultBeforeLockingIt.
+func TestOCIRootAppHasNoImageOverrideEscape(t *testing.T) {
 	t.Parallel()
 	docs := loadYAMLDocs(t, filepath.Join(fortunaArgoDir(t), "root-app.yaml"))
 	root := findDoc(docs, "Application", "k3s-oci-apps")
 	require.NotNil(t, root)
-
-	found := false
-	diffs, _ := dig(root, "spec", "ignoreDifferences").([]any)
-	for _, d := range diffs {
-		if dig(d, "group") != "argoproj.io" || dig(d, "kind") != "Application" {
-			continue
-		}
-		if dig(d, "name") != nil || dig(d, "namespace") != nil {
-			continue // tem de valer para toda Application
-		}
-		ptrs, _ := dig(d, "jsonPointers").([]any)
-		jqs, _ := dig(d, "jqPathExpressions").([]any)
-		if containsAny(ptrs, "/spec/source/kustomize/images") || containsAny(jqs, ".spec.source.kustomize.images") {
-			found = true
-		}
-	}
-	require.True(t, found, "root precisa de ignoreDifferences argoproj.io/Application em /spec/source/kustomize/images")
-	opts, _ := dig(root, "spec", "syncPolicy", "syncOptions").([]any)
-	require.True(t, containsAny(opts, "RespectIgnoreDifferences=true"), "sem RespectIgnoreDifferences o sync do root sobrescreve o Updater")
+	require.Empty(t, imageOverrideEscapes(root), "root-app.yaml")
 	require.Equal(t, true, dig(root, "spec", "syncPolicy", "automated", "selfHeal"))
 	require.Equal(t, true, dig(root, "spec", "syncPolicy", "automated", "prune"))
 
-	// Quem escreve kustomize.images e o Updater, nunca o git: uma Application
-	// que declare o bloco teria a mudanca ignorada pelo root em silencio.
+	// Mutacoes: cada forma de reabrir a porta tem de ser pega.
+	mutations := map[string]any{
+		"jsonPointer source":     map[string]any{"group": "argoproj.io", "kind": "Application", "jsonPointers": []any{"/spec/source/kustomize/images"}},
+		"jsonPointer sources/0":  map[string]any{"group": "argoproj.io", "kind": "Application", "jsonPointers": []any{"/spec/sources/0/kustomize/images"}},
+		"jq source":              map[string]any{"group": "argoproj.io", "kind": "Application", "jqPathExpressions": []any{".spec.source.kustomize.images"}},
+		"jq sources[]":           map[string]any{"group": "argoproj.io", "kind": "Application", "jqPathExpressions": []any{".spec.sources[].kustomize"}},
+		"por nome (bifrost)":     map[string]any{"group": "argoproj.io", "kind": "Application", "name": "bifrost", "jsonPointers": []any{"/spec/source/kustomize/images"}},
+		"campo qualquer do spec": map[string]any{"group": "argoproj.io", "kind": "Application", "jsonPointers": []any{"/spec/source/targetRevision"}},
+		"managedFieldsManagers":  map[string]any{"group": "argoproj.io", "kind": "Application", "managedFieldsManagers": []any{"argocd-image-updater"}},
+		"kind wildcard":          map[string]any{"group": "*", "kind": "*", "jsonPointers": []any{"/spec"}},
+		"AppProject":             map[string]any{"group": "argoproj.io", "kind": "AppProject", "jsonPointers": []any{"/spec/sourceRepos"}},
+	}
+	for name, ignore := range mutations {
+		mutated := map[string]any{"spec": map[string]any{"ignoreDifferences": []any{ignore}}}
+		require.NotEmpty(t, imageOverrideEscapes(mutated), "mutacao %q passou", name)
+	}
+	// RespectIgnoreDifferences sozinho nao abre nada, mas sem ignoreDifferences
+	// nao tem funcao: a volta dele sinaliza que alguem esta reabrindo a porta.
+	require.NotEmpty(t, imageOverrideEscapes(map[string]any{"spec": map[string]any{"syncPolicy": map[string]any{"syncOptions": []any{"RespectIgnoreDifferences=true"}}}}))
+
+	// Uma Application que declarasse kustomize.images no git sobreporia o
+	// kustomization.yaml que o Updater escreve e congelaria a imagem.
 	appPaths, err := filepath.Glob(filepath.Join(fortunaArgoDir(t), "apps", "*.yaml"))
 	require.NoError(t, err)
 	for _, app := range loadYAMLDocs(t, appPaths...) {
@@ -848,7 +863,15 @@ func TestImageUpdaterGhcrExternalSecretHasNoPlaintext(t *testing.T) {
 	require.NotEmpty(t, paths)
 	docs := loadYAMLDocs(t, paths...)
 	// ghcr (leitura) + git (write-back, t_2e5798aa; coberto em image_updater_git_test.go).
-	require.Len(t, docs, 2, "so os ExternalSecrets do ghcr e do write-back git")
+	// O diretorio tambem tem a NetworkPolicy e a VAP (t_49987ae2), cobertas
+	// em TestImageUpdaterEgressNetworkPolicy e TestImageUpdaterCRScopeVAP.
+	var externalSecrets int
+	for _, d := range docs {
+		if d["kind"] == "ExternalSecret" {
+			externalSecrets++
+		}
+	}
+	require.Equal(t, 2, externalSecrets, "so os ExternalSecrets do ghcr e do write-back git")
 	es := findDoc(docs, "ExternalSecret", imageUpdaterGhcrSecret)
 	require.NotNil(t, es, "ExternalSecret %s", imageUpdaterGhcrSecret)
 	require.Equal(t, "ExternalSecret", es["kind"])

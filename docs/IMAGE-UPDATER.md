@@ -9,10 +9,12 @@ Espelho do desenho aceito pela Athena em 31/12/2026 (`hermes/athena:decisions/ar
 | Application `argocd-image-updater` | `oci/.../k3s/argocd/apps/argocd-image-updater.yaml` | Chart `argo/argocd-image-updater` **1.5.4**, namespace `argocd`, project `oci-image-updater` |
 | Values | `oci/.../k3s/argocd/values/argocd-image-updater.yaml` | Imagem `quay.io/argoprojlabs/argocd-image-updater:v1.4.1@sha256:aff2f97f…5181` (multi-arch, com arm64) |
 | ExternalSecret `ghcr-image-updater` | `oci/.../k3s/argocd/manifests/argocd-image-updater/` | dockerconfigjson a partir de `Lab-IAC/Github/credential`, o mesmo item do `ghcr-render` |
+| NetworkPolicy `argocd-image-updater` | mesmo diretório, `networkpolicy.yaml` | Egress só para DNS, apiserver (6443 na VCN) e GitHub (22/443, ranges do `api.github.com/meta`). Nenhum ingress (t_49987ae2, A1) |
+| VAP `image-updater-cr-scope` | mesmo diretório, `vap-imageupdater-scope.yaml` | Trava de escopo dos CRs **na admissão**: apps `bifrost`/`render`, imagem em `ghcr.io/vinny1892/`, write-back exato (`git:secret:argocd/argocd-image-updater-git`, `kustomization`, branch permitida, sem `pullRequest`), sem `pullSecret`, `useAnnotations` nem `helm`/`plugin` (t_49987ae2, B1) |
 | Application `image-updater-config` | mesmo arquivo de app, path `manifests/image-updater-config/` | Um CR `ImageUpdater` por app. Nasce vazio (só README) |
-| AppProject `oci-image-updater` | `apps/projects.yaml` | Cluster: só a CRD. Namespaced (allowlist): ConfigMap, ServiceAccount, Deployment, Role, RoleBinding e ExternalSecret, em `argocd`. Application, AppProject e ApplicationSet ficam bloqueados |
+| AppProject `oci-image-updater` | `apps/projects.yaml` | Cluster: a CRD e a VAP/Binding de escopo. Namespaced (allowlist): ConfigMap, ServiceAccount, Deployment, Role, RoleBinding, ExternalSecret e NetworkPolicy, em `argocd`. Application, AppProject e ApplicationSet ficam bloqueados |
 | AppProject `oci-image-updater-config` | `apps/projects.yaml` | Só o kind `ImageUpdater` em `argocd`, só deste repo, nada de cluster. Application, AppProject e ApplicationSet bloqueados |
-| Root `k3s-oci-apps` | `argocd/root-app.yaml` | `ignoreDifferences` em `argoproj.io/Application` `/spec/source/kustomize/images` + `RespectIgnoreDifferences=true` |
+| Root `k3s-oci-apps` | `argocd/root-app.yaml` | **Sem** `ignoreDifferences` (removido no t_49987ae2, M1): o selfHeal desfaz qualquer override de Application fora do Git |
 | ClusterSecretStore `onepassword` | `manifests/external-secrets/` | `argocd` entrou nas `conditions` |
 
 ### Por que a imagem é v1.4.1 e não a v1.5.1 do chart
@@ -42,7 +44,8 @@ O cluster roda o chart `argo-cd` 10.20.12, que instala o Argo CD v3.6.6. A v1.4.
 - **Ruleset:** o `master-protecao-gitops` (29147634) recebe bypass **só para o ator DeployKey**. Humanos e agentes continuam passando por PR com Linting e Unit Testing. Esse bypass é aplicado antes da primeira CR com write-back git.
 - **Commit identificável:** autor `argocd-image-updater` e mensagem padrão (`chore(k3s/<app>): deploy automatico por digest (argocd-image-updater)`, com a troca `old -> new`, a revision upstream quando houver label OCI e `track: fast`). Teste: `TestImageUpdaterGitCommitIdentity`.
 - **Por que não `argocd`:** com write-back git, a versão viva fica no Git. Recriar a Application não volta à imagem base, o rollback por Git funciona como antes (PR trocando o digest) e o `git log` mostra cada deploy.
-- O root continua com `ignoreDifferences` em `/spec/source/kustomize/images` (inofensivo com write-back git). Nenhuma Application declara `kustomize.images` no Git (`TestOCIRootAppIgnoresImageUpdaterOverride`).
+- O root **não** tem mais `ignoreDifferences` nem `RespectIgnoreDifferences` (pentest t_52ff7cea, M1; t_49987ae2). O bloco era do write-back `argocd`. Com write-back git, ele só servia para quem tem patch em Application trocar a imagem de bifrost/render por qualquer registry, sem o root reverter nem o Git mostrar. Travado por `TestOCIRootAppHasNoImageOverrideEscape`, que também exige que nenhuma Application declare `kustomize.images` no Git.
+- **Defesas pós-pentest (t_49987ae2):** NetworkPolicy de egress no controller, que lê a deploy key (`TestImageUpdaterEgressNetworkPolicy`), e a VAP `image-updater-cr-scope`, que recusa no apiserver um CR fora do desenho mesmo que um PR afrouxe o teste (`TestImageUpdaterCRScopeVAP`). App nova no Updater = CR (trilha rápida) **mais** o nome em `allowedApps` da VAP (plataforma). O bypass da deploy key no ruleset (A1) depende da decisão do Leo/Athena entre write-back em branch com auto-merge e detecção pós-push.
 - **Validação por deploy:** cada app gerida tem um hook PostSync de smoke. Se ele falhar, o sync fica Failed, o Notifications dispara `on-sync-failed`, o alerta vai ao Alertmanager e a ponte manda para o Telegram. Não há rollback automático. Piloto: bifrost (#146).
 
 ## Credencial do ghcr
@@ -89,7 +92,7 @@ O intervalo é o padrão de 2 min.
 
 1. Fazer o squash merge do PR (sem `--admin`).
 2. Sincronizar `argocd-image-updater` e `image-updater-config`. Dar refresh em `external-secrets-config` e force-sync no ExternalSecret `ghcr-image-updater`.
-3. Rodar `deploy_root_app` (`kubectl apply -f root-app.yaml`): o root só recebe `ignoreDifferences` e `RespectIgnoreDifferences` por esse caminho. A ordem oci-bootstrap → root → default continua a mesma.
+3. Rodar `deploy_root_app` (`kubectl apply -f root-app.yaml`): mudança no root só entra por esse caminho (no t_49987ae2, a remoção do `ignoreDifferences`). A ordem oci-bootstrap → root → default continua a mesma.
 4. Verificar:
    - Pod Ready com 0 restarts.
    - Secret `ghcr-image-updater` presente (conferir só as keys).
@@ -100,12 +103,12 @@ O intervalo é o padrão de 2 min.
 
 **Da plataforma (este PR):**
 1. Abrir um PR revertendo o commit. Com prune, o root remove as Applications `argocd-image-updater` e `image-updater-config` e os dois AppProjects. Os finalizers removem Deployment e RBAC. A CRD tem a anotação `helm.sh/resource-policy: keep`; confira no drill se o Argo CD a respeita no prune. Se ela sair, os CRs `ImageUpdater` saem junto, o que não importa neste PR, porque ainda não existe nenhum.
-2. **Reaplicar o root anterior:** `kubectl apply -f root-app.yaml` da revisão revertida (o `deploy_root_app`). Sem isso, o root mantém `ignoreDifferences`, o que é inofensivo sem Updater mas diverge do Git.
+2. **Reaplicar o root da revisão revertida:** `kubectl apply -f root-app.yaml` (o `deploy_root_app`). Sem isso o root diverge do Git.
 3. O ExternalSecret sai com a Application. O Secret fica (`deletionPolicy: Retain`) e pode ser apagado à mão, com registro no card.
 
 **De uma app (após o piloto):**
-- *Emergência (minutos):* pausar o Updater para a app (remover ou desabilitar o CR por PR; se o PR não couber, desligar o CR no cluster e registrar) e fazer patch da Application para a imagem anterior em `spec.source.kustomize.images`.
-- *Durável:* PR fixando a versão no CR (`allowTags` exato ou restrição semver), ou removendo o CR e fixando a imagem base no Git. Depois, limpar o override vivo da Application.
+- *Emergência e durável são o mesmo PR* (write-back git): pausar o CR (`ignoreTags: ["*"]`) e trocar `images[]` do `kustomization.yaml` para a versão anterior. **Não** faça patch de `spec.source.kustomize.images` na Application: sem o `ignoreDifferences` (t_49987ae2), o selfHeal do root desfaz o patch em segundos.
+- *Fixar:* `allowTags` exato ou restrição semver no CR, ou remover o CR e fixar a imagem base no Git.
 - *App com migração* (render, Oráculo, bifrost): voltar a imagem não desfaz a migração. Use o snapshot Longhorn conforme o runbook da app.
 
 ## Riscos aceitos

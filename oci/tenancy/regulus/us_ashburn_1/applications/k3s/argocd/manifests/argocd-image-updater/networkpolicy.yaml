@@ -1,0 +1,67 @@
+# Egress do controller do Image Updater (pentest t_52ff7cea, A1; t_49987ae2).
+# O pod le a deploy key de escrita do infra-iac (Secret
+# argocd-image-updater-git); sem politica, um processo comprometido nele
+# exfiltraria a chave para qualquer lugar. Aqui ele so fala com:
+#   - DNS (CoreDNS);
+#   - kube-apiserver: 6443 na VCN. O kube-proxy faz o DNAT do ClusterIP
+#     10.43.0.1:443 para <IP do node server>:6443 antes do filtro, entao a regra
+#     casa o destino real. CIDR da VCN, nao o IP do node: o IP privado muda a
+#     cada recriacao da VM (CLAUDE.md, secao Mercurio);
+#   - GitHub, 22 (git push pela deploy key) e 443 (ghcr.io e o redirect de blob
+#     para pkg-containers.githubusercontent.com). Ranges IPv4 de "git",
+#     "packages" e "web" do https://api.github.com/meta (conferidos em
+#     01/01/2027): github.com 140.82.112.0/20, ghcr.io 140.82.114.33,
+#     pkg-containers 185.199.108-111.154. Se o GitHub mudar de range, o sintoma
+#     e timeout no ciclo (log do controller), nao falha silenciosa.
+# Limite aceito: 443 para o GitHub tambem alcanca api.github.com; nao ha como
+# separar por host em NetworkPolicy L3/L4.
+# Ingress: nenhum (webhook e metrics desligados; a probe do kubelet vem do node
+# e o kube-router a libera). Provado antes do merge com um pod de teste nos dois
+# nodes (apiserver, github.com:22, ghcr.io:443 e pkg-containers:443 abertos;
+# example.com, 1.1.1.1, quay.io e kubelet do outro node fechados).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argocd-image-updater
+  namespace: argocd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: argocd-image-updater
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 10.20.0.0/16
+      ports:
+        - port: 6443
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 140.82.112.0/20
+        - ipBlock:
+            cidr: 143.55.64.0/20
+        - ipBlock:
+            cidr: 192.30.252.0/22
+        - ipBlock:
+            cidr: 185.199.108.0/22
+      ports:
+        - port: 22
+          protocol: TCP
+        - port: 443
+          protocol: TCP
