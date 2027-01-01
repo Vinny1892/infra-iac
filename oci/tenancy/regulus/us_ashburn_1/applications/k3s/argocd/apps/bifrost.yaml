@@ -38,9 +38,8 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
+    # Retry do Argo repete a operacao inteira, inclusive o login do PostSync.
+    # Nao distingue falha transitoria de 401/429. Zero explicito: sem o bloco,
+    # o auto-sync do Argo CD v3.6.6 usa cinco retries por padrao.
     retry:
-      limit: 5
-      backoff:
-        duration: 15s
-        factor: 2
-        maxDuration: 2m
+      limit: 0
