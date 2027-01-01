@@ -1,0 +1,24 @@
+[Unit]
+Description=NetBird Cloud peer (Regulus only; manual, overlay guard required)
+Wants=network-online.target
+After=network-online.target nftables.service
+# A global nftables reload could remove the dedicated guard: never coexist.
+Conflicts=nftables.service
+AssertHost=vm-regulus-vnic
+AssertFileIsExecutable=/usr/local/libexec/netbird-regulus-0.86.1
+
+[Service]
+Type=simple
+UMask=0077
+RuntimeDirectory=netbird-regulus
+RuntimeDirectoryMode=0700
+StateDirectory=netbird-regulus
+StateDirectoryMode=0700
+ExecStartPre=/usr/local/libexec/regulus-netbird-guard close
+ExecStart=/usr/local/libexec/netbird-regulus-0.86.1 --daemon-addr unix:///run/netbird-regulus/control.sock --log-file console --log-level warn service run --config /var/lib/netbird-regulus/default.json --disable-networks --disable-profiles
+ExecStopPost=/usr/local/libexec/regulus-netbird-guard close
+Restart=no
+TimeoutStopSec=15
+
+# No [Install]: starts only by explicit gated operator action.
+# The guard remains closed after stop/failure; open again only manually.
