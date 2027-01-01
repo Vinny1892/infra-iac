@@ -358,15 +358,25 @@ func imageUpdaterWriteBackViolations(where string, spec, ref any, appPath string
 		return v
 	}
 	method := field("writeBackConfig", "method")
+	// A Role do Updater (manifests/argocd-image-updater/rbac.yaml, t_62ff2b2d)
+	// so le Applications e so le o Secret argocd-image-updater-git por nome:
+	//   - argocd (o default, method vazio) faz c.Update na Application;
+	//   - git / git:repocreds le os repo secrets do Argo pelo SettingsManager
+	//     (list/watch de secrets e configmaps);
+	//   - git:secret:<outro> le um Secret fora do resourceNames.
+	// Todos dariam `forbidden` em runtime; aqui falham no PR.
 	if method == "" || method == "argocd" {
+		out := []string{fmt.Sprintf("%s: write-back argocd exige update em Applications; a Role do Updater so le. Use %s", where, imageUpdaterGitMethod)}
 		if dig(ref, "writeBackConfig", "gitConfig") != nil || dig(spec, "writeBackConfig", "gitConfig") != nil {
-			return []string{where + ": gitConfig sem method git"}
+			out = append(out, where+": gitConfig sem method git")
 		}
-		return nil
+		return out
 	}
 	var out []string
-	if method != "git" && method != "git:repocreds" && !imageUpdaterGitSecretMethod(method) {
-		out = append(out, fmt.Sprintf("%s: write-back %q; so argocd, git, git:repocreds ou git:secret:argocd/<secret>", where, method))
+	if !imageUpdaterGitSecretMethod(method) {
+		out = append(out, fmt.Sprintf("%s: write-back %q; so git:secret:argocd/<secret>", where, method))
+	} else if method != imageUpdaterGitMethod {
+		out = append(out, fmt.Sprintf("%s: write-back %q; so %s (unico Secret git no resourceNames da Role)", where, method, imageUpdaterGitMethod))
 	}
 	// Modo PR (v1.4.1, gitConfig.pullRequest): push num branch gerado por
 	// template e PR pela API do provedor. Fora do desenho aprovado pelo Leo
@@ -528,7 +538,8 @@ func TestImageUpdaterDirScanCoversEveryArgoManifest(t *testing.T) {
 	invalidJSON := `{"apiVersion":"` + imageUpdaterCRDGroup + `/v1alpha1","kind":"ImageUpdater","metadata":{"name":"mut","namespace":"argocd"},` +
 		`"spec":{"applicationRefs":[{"namePattern":"longhorn","images":[{"alias":"m","imageName":"docker.io/longhornio/longhorn-manager"}]}]}}`
 	validYAML := "apiVersion: " + imageUpdaterCRDGroup + "/v1alpha1\nkind: ImageUpdater\nmetadata:\n  name: bifrost\n  namespace: argocd\n" +
-		"spec:\n  applicationRefs:\n    - namePattern: bifrost\n      images:\n        - alias: bifrost\n          imageName: ghcr.io/vinny1892/bifrost:edge\n" +
+		"spec:\n  writeBackConfig:\n    method: " + imageUpdaterGitMethod + "\n    gitConfig:\n      branch: master\n      writeBackTarget: kustomization\n" +
+		"  applicationRefs:\n    - namePattern: bifrost\n      images:\n        - alias: bifrost\n          imageName: ghcr.io/vinny1892/bifrost:edge\n" +
 		"          commonUpdateSettings:\n            updateStrategy: digest\n            allowTags: regexp:^edge$\n            platforms: [linux/arm64]\n"
 
 	scan := func(files map[string]string) []string {
@@ -548,7 +559,8 @@ func TestImageUpdaterDirScanCoversEveryArgoManifest(t *testing.T) {
 		require.Empty(t, scan(map[string]string{name: validYAML}), "CR valido recusado em %s", name)
 	}
 	validJSON := `{"apiVersion":"` + imageUpdaterCRDGroup + `/v1alpha1","kind":"ImageUpdater","metadata":{"name":"bifrost","namespace":"argocd"},` +
-		`"spec":{"applicationRefs":[{"namePattern":"bifrost","images":[{"alias":"bifrost","imageName":"ghcr.io/vinny1892/bifrost:edge",` +
+		`"spec":{"writeBackConfig":{"method":"` + imageUpdaterGitMethod + `","gitConfig":{"branch":"master","writeBackTarget":"kustomization"}},` +
+		`"applicationRefs":[{"namePattern":"bifrost","images":[{"alias":"bifrost","imageName":"ghcr.io/vinny1892/bifrost:edge",` +
 		`"commonUpdateSettings":{"updateStrategy":"digest","allowTags":"regexp:^edge$","platforms":["linux/arm64"]}}]}]}}`
 	require.Empty(t, scan(map[string]string{"bifrost.json": validJSON}), "CR valido recusado em .json")
 
@@ -631,7 +643,10 @@ func TestImageUpdaterCRScopeRejectsPlatformTargets(t *testing.T) {
 			"apiVersion": imageUpdaterCRDGroup + "/v1alpha1",
 			"kind":       "ImageUpdater",
 			"metadata":   map[string]any{"name": "x", "namespace": "argocd"},
-			"spec": map[string]any{"applicationRefs": []any{map[string]any{
+			"spec": map[string]any{"writeBackConfig": map[string]any{
+				"method":    imageUpdaterGitMethod,
+				"gitConfig": map[string]any{"repository": "git@github.com:Vinny1892/infra-iac.git", "branch": "master", "writeBackTarget": "kustomization"},
+			}, "applicationRefs": []any{map[string]any{
 				"namePattern": namePattern,
 				"images": []any{map[string]any{
 					"alias":     "app",
@@ -679,6 +694,7 @@ func TestImageUpdaterCRScopeRejectsPlatformTargets(t *testing.T) {
 	pilotoPath := "apps-sinteticas/piloto"
 	gitCR := func(level string, wb map[string]any) map[string]any {
 		c := cr("piloto", ok)
+		delete(c["spec"].(map[string]any), "writeBackConfig") // so o write-back do caso
 		if level == "spec" {
 			c["spec"].(map[string]any)["writeBackConfig"] = wb
 		} else {
@@ -697,6 +713,7 @@ func TestImageUpdaterCRScopeRejectsPlatformTargets(t *testing.T) {
 		return map[string]any{"method": method, "gitConfig": g}
 	}
 	ssh := "git@github.com:Vinny1892/infra-iac.git"
+	m := imageUpdaterGitMethod
 	withPR := func(wb map[string]any) map[string]any {
 		wb["gitConfig"].(map[string]any)["pullRequest"] = map[string]any{"github": map[string]any{}}
 		return wb
@@ -705,13 +722,11 @@ func TestImageUpdaterCRScopeRejectsPlatformTargets(t *testing.T) {
 		name, level string
 		wb          map[string]any
 	}{
-		{"kustomization no spec", "spec", git("git", "", "master", "kustomization")},
-		{"kustomization no ref", "ref", git("git:secret:argocd/image-updater-deploy-key", ssh, "master", "kustomization")},
-		{"secret com ponto (DNS subdomain)", "ref", git("git:secret:argocd/deploy.key-1", ssh, "master", "kustomization")},
-		{"kustomization:. ", "ref", git("git", infraIacRepo, "master", "kustomization:.")},
-		{"kustomization absoluto no proprio path", "ref", git("git", "", "master", "kustomization:/"+pilotoPath)},
-		{"alvo default (.argocd-source no path da app)", "ref", git("git:repocreds", "", "master", "")},
-		{"argocd explicito", "ref", map[string]any{"method": "argocd"}},
+		{"kustomization no spec", "spec", git(m, "", "master", "kustomization")},
+		{"kustomization no ref", "ref", git(m, ssh, "master", "kustomization")},
+		{"kustomization:. ", "ref", git(m, infraIacRepo, "master", "kustomization:.")},
+		{"kustomization absoluto no proprio path", "ref", git(m, "", "master", "kustomization:/"+pilotoPath)},
+		{"alvo default (.argocd-source no path da app)", "ref", git(m, "", "master", "")},
 	} {
 		require.Empty(t, imageUpdaterCRViolations(gitCR(tc.level, tc.wb), apps, tmp), "write-back valido recusado: %s", tc.name)
 	}
@@ -720,36 +735,51 @@ func TestImageUpdaterCRScopeRejectsPlatformTargets(t *testing.T) {
 		name, level, want string
 		wb                map[string]any
 	}{
-		{"kustomization:.. (sobe de diretorio)", "ref", "fora de " + pilotoPath, git("git", "", "master", "kustomization:..")},
-		{"kustomization de outra app", "ref", "fora de " + pilotoPath, git("git", "", "master", "kustomization:../sem-kustomization")},
-		{"kustomization absoluto de plataforma", "spec", "fora de " + pilotoPath, git("git", "", "master", "kustomization:/oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/argocd")},
-		{"helmvalues", "ref", "so o kustomization", git("git", "", "master", "helmvalues:/"+longhornValues+"/longhorn.yaml")},
-		{"arquivo arbitrario", "ref", "so o kustomization", git("git", "", "master", "/"+longhornValues+"/argocd.yaml")},
-		{"prefixo kustomization sem dois-pontos", "ref", "so o kustomization", git("git", "", "master", "kustomizationx")},
-		{"outro repo", "ref", "fora do infra-iac", git("git", "https://github.com/Vinny1892/bifrost.git", "master", "kustomization")},
-		{"outro branch", "ref", "want master", git("git", "", "main", "kustomization")},
-		{"branch base:write", "ref", "want master", git("git", "", "master:image-updater", "kustomization")},
-		{"sem branch", "spec", "want master", git("git", "", "", "kustomization")},
-		{"secret fora de argocd", "ref", "so argocd, git", git("git:secret:kube-system/x", "", "master", "kustomization")},
-		{"secret de nome vazio", "ref", "so argocd, git", git("git:secret:argocd/", "", "master", "kustomization")},
-		{"secret com barra extra", "ref", "so argocd, git", git("git:secret:argocd/a/b", "", "master", "kustomization")},
-		{"secret maiusculo", "spec", "so argocd, git", git("git:secret:argocd/Deploy-Key", "", "master", "kustomization")},
-		{"secret com hifen na ponta", "ref", "so argocd, git", git("git:secret:argocd/deploy-", "", "master", "kustomization")},
-		{"secret longo demais", "ref", "so argocd, git", git("git:secret:argocd/"+strings.Repeat("a", 254), "", "master", "kustomization")},
-		{"pullRequest no ref", "ref", "gitConfig.pullRequest", withPR(git("git", "", "master", "kustomization"))},
-		{"pullRequest no spec", "spec", "gitConfig.pullRequest", withPR(git("git:secret:argocd/image-updater-deploy-key", ssh, "master", "kustomization"))},
+		{"kustomization:.. (sobe de diretorio)", "ref", "fora de " + pilotoPath, git(m, "", "master", "kustomization:..")},
+		{"kustomization de outra app", "ref", "fora de " + pilotoPath, git(m, "", "master", "kustomization:../sem-kustomization")},
+		{"kustomization absoluto de plataforma", "spec", "fora de " + pilotoPath, git(m, "", "master", "kustomization:/oci/tenancy/regulus/us_ashburn_1/applications/k3s/argocd/manifests/argocd")},
+		{"helmvalues", "ref", "so o kustomization", git(m, "", "master", "helmvalues:/"+longhornValues+"/longhorn.yaml")},
+		{"arquivo arbitrario", "ref", "so o kustomization", git(m, "", "master", "/"+longhornValues+"/argocd.yaml")},
+		{"prefixo kustomization sem dois-pontos", "ref", "so o kustomization", git(m, "", "master", "kustomizationx")},
+		{"outro repo", "ref", "fora do infra-iac", git(m, "https://github.com/Vinny1892/bifrost.git", "master", "kustomization")},
+		{"outro branch", "ref", "want master", git(m, "", "main", "kustomization")},
+		{"branch base:write", "ref", "want master", git(m, "", "master:image-updater", "kustomization")},
+		{"sem branch", "spec", "want master", git(m, "", "", "kustomization")},
+		{"secret fora de argocd", "ref", "so git:secret:argocd/<secret>", git("git:secret:kube-system/x", "", "master", "kustomization")},
+		{"secret de nome vazio", "ref", "so git:secret:argocd/<secret>", git("git:secret:argocd/", "", "master", "kustomization")},
+		{"secret com barra extra", "ref", "so git:secret:argocd/<secret>", git("git:secret:argocd/a/b", "", "master", "kustomization")},
+		{"secret maiusculo", "spec", "so git:secret:argocd/<secret>", git("git:secret:argocd/Deploy-Key", "", "master", "kustomization")},
+		{"secret com hifen na ponta", "ref", "so git:secret:argocd/<secret>", git("git:secret:argocd/deploy-", "", "master", "kustomization")},
+		{"secret longo demais", "ref", "so git:secret:argocd/<secret>", git("git:secret:argocd/"+strings.Repeat("a", 254), "", "master", "kustomization")},
+		// Role do Updater (t_62ff2b2d): so o Secret git por nome, Application so leitura.
+		{"secret valido fora do resourceNames", "ref", "unico Secret git no resourceNames", git("git:secret:argocd/argocd-secret", ssh, "master", "kustomization")},
+		{"secret com ponto fora do resourceNames", "ref", "unico Secret git no resourceNames", git("git:secret:argocd/deploy.key-1", ssh, "master", "kustomization")},
+		{"git (repocreds implicito)", "spec", "so git:secret:argocd/<secret>", git("git", "", "master", "kustomization")},
+		{"git:repocreds", "ref", "so git:secret:argocd/<secret>", git("git:repocreds", "", "master", "")},
+		{"argocd explicito", "ref", "a Role do Updater so le", map[string]any{"method": "argocd"}},
+		{"method vazio (default argocd)", "ref", "a Role do Updater so le", map[string]any{"method": ""}},
+		{"pullRequest no ref", "ref", "gitConfig.pullRequest", withPR(git(m, "", "master", "kustomization"))},
+		{"pullRequest no spec", "spec", "gitConfig.pullRequest", withPR(git(m, ssh, "master", "kustomization"))},
 		{"gitConfig sem method git", "ref", "gitConfig sem method git", map[string]any{"method": "argocd", "gitConfig": map[string]any{"branch": "main"}}},
 	} {
 		v := imageUpdaterCRViolations(gitCR(tc.level, tc.wb), apps, tmp)
 		require.NotEmpty(t, v, "mutacao de write-back sobreviveu: %s", tc.name)
 		require.Contains(t, strings.Join(v, "\n"), tc.want, "%s: motivo errado", tc.name)
 	}
+	// CR sem writeBackConfig nenhum cai no default argocd: recusado.
+	noWB := cr("piloto", ok)
+	delete(noWB["spec"].(map[string]any), "writeBackConfig")
+	require.Contains(t, strings.Join(imageUpdaterCRViolations(noWB, apps, tmp), "\n"), "a Role do Updater so le")
 	// O ref sobrepoe o spec campo a campo: spec ruim + ref bom e valido,
 	// spec bom + ref ruim nao.
-	mixed := gitCR("spec", git("git", "", "main", "kustomization"))
+	mixed := gitCR("spec", git(m, "", "main", "kustomization"))
 	dig(mixed, "spec", "applicationRefs", 0).(map[string]any)["writeBackConfig"] = map[string]any{"gitConfig": map[string]any{"branch": "master"}}
 	require.Empty(t, imageUpdaterCRViolations(mixed, apps, tmp))
-	mixed = gitCR("spec", git("git", "", "master", "kustomization"))
+	// O ref que volta para argocd vence o spec git: recusado.
+	mixed = gitCR("spec", git(m, "", "master", "kustomization"))
+	dig(mixed, "spec", "applicationRefs", 0).(map[string]any)["writeBackConfig"] = map[string]any{"method": "argocd"}
+	require.Contains(t, strings.Join(imageUpdaterCRViolations(mixed, apps, tmp), "\n"), "a Role do Updater so le")
+	mixed = gitCR("spec", git(m, "", "master", "kustomization"))
 	dig(mixed, "spec", "applicationRefs", 0).(map[string]any)["writeBackConfig"] = map[string]any{"gitConfig": map[string]any{"writeBackTarget": "kustomization:/"}}
 	require.NotEmpty(t, imageUpdaterCRViolations(mixed, apps, tmp))
 }
@@ -847,8 +877,15 @@ func TestImageUpdaterGhcrExternalSecretHasNoPlaintext(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, paths)
 	docs := loadYAMLDocs(t, paths...)
-	// ghcr (leitura) + git (write-back, t_2e5798aa; coberto em image_updater_git_test.go).
-	require.Len(t, docs, 2, "so os ExternalSecrets do ghcr e do write-back git")
+	// ghcr (leitura) + git (write-back, t_2e5798aa; coberto em
+	// image_updater_git_test.go) + Role/RoleBinding proprios (t_62ff2b2d;
+	// coberto em image_updater_rbac_test.go).
+	var kinds []string
+	for _, d := range docs {
+		kinds = append(kinds, fmt.Sprint(d["kind"]))
+	}
+	require.ElementsMatch(t, []string{"ExternalSecret", "ExternalSecret", "Role", "RoleBinding"}, kinds,
+		"so os ExternalSecrets do ghcr e do write-back git e a Role/RoleBinding do Updater")
 	es := findDoc(docs, "ExternalSecret", imageUpdaterGhcrSecret)
 	require.NotNil(t, es, "ExternalSecret %s", imageUpdaterGhcrSecret)
 	require.Equal(t, "ExternalSecret", es["kind"])

@@ -19,7 +19,12 @@ import (
 // argocd: commit direto no master do infra-iac pela deploy key dedicada
 // (Lab-IAC/Argo Image Updater Deploy Key, id 175128888, escrita so neste repo;
 // bypass do ruleset 29147634 so para o ator DeployKey).
-const imageUpdaterGitSecret = "argocd-image-updater-git"
+const (
+	imageUpdaterGitSecret = "argocd-image-updater-git"
+	// Unico write-back que a Role do Updater permite (t_62ff2b2d): Secret por
+	// nome, no resourceNames. argocd e git:repocreds dariam forbidden.
+	imageUpdaterGitMethod = "git:secret:argocd/" + imageUpdaterGitSecret
+)
 
 // A privada da deploy key chega so pelo ESO, do item exato do 1P, em formato
 // OpenSSH, com verificacao de host key ligada. Nada em claro no git.
