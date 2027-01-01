@@ -123,8 +123,49 @@ O intervalo é o padrão de 2 min.
 
 Nas duas pernas o smoke PostSync ficou vermelho por uma causa **anterior ao drill**: `login -> 401` da conta `smoke@`, nos 3 digests (follow-up t_7c19d013).
 
+## Operação por app: verificar, fixar, limpar override e onboarding (Atlas, t_72720ade, 01/01/2027)
+
+Complementa o "Rollback → De uma app" acima, que tem o caminho de emergência validado no drill: pausa + digest anterior por PR, a race, o retorno e os tempos. Vale para toda app com CR `ImageUpdater` e write-back **git** (`writeBackTarget: kustomization`). A versão viva fica em `images[]` do `manifests/<app>/kustomization.yaml`, e **não existe override vivo** na Application (`spec.source.kustomize` vazio). Espelho no ai-memory: `pessoal/vinny1892-infra-iac:runbooks/argocd-image-updater.md`.
+
+### Verificar um deploy automático
+O fluxo é: push no repo da app → CI publica no ghcr (`t_image_published`) → o Updater faz commit no master em ≤ 2 min (`t_updater_patch`) → auto-sync → pod novo → smoke PostSync.
+
+1. **Commit do Updater:** `git log --author=argocd-image-updater -3 -- <path>/manifests/<app>/kustomization.yaml`. No log: `kubectl -n argocd logs deploy/argocd-image-updater-controller --since=15m | grep 'imageUpdater_name=<app>' | grep -E 'Setting new image|git push|Processing results'` (`images_updated=1 errors=0`). O status do CR mostra `recentUpdates` e `lastUpdatedAt`.
+2. **Sync:** `kubectl -n argocd get app <app> -o jsonpath='{.status.sync.status} {.status.health.status} | op={.status.operationState.operation.sync.revision} {.status.operationState.phase} {.status.operationState.message}'`. A revision da operação tem de ser o commit do Updater. Se for uma anterior em `Retrying attempt #N`, o smoke está vermelho e segura o deploy (veja os gotchas do drill).
+3. **Pod:** Ready, `imageID` com o digest novo e 0 restarts. `t_pod_ready` = `lastTransitionTime` da condition `Ready`.
+4. **Borda:** `curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}' https://<host>/` tem de dar `200 0`. Confira também o emissor e a validade do certificado.
+5. **Smoke:** `kubectl -n <ns> logs job/<app>-smoke`. Janela de 5 min limpa = `t_prod_verified`; `lead_time_min = t_prod_verified − t_image_published`. Passou de 60 min: diga qual etapa estourou.
+
+1ª medição real (bifrost `33ae292e`, 01/01/2027): publicado às 00:31:20Z, commit do Updater às 00:32:51Z (1,5 min), sync às 00:40:37Z, pod Ready às 00:41:18Z e janela até 00:46:18Z, o que dá ~15 min. Os ~8 min entre o commit e o sync vieram dos retries do smoke vermelho (t_7c19d013). Com o smoke verde, o esperado é ~5 a 7 min até o pod.
+
+### Fixar uma versão (durável)
+PR `track: fast` que deixa o CR e o `kustomization.yaml` coerentes no mesmo diff:
+- digest em tag móvel (bifrost): mantenha o `ignoreTags: ["*"]` com um comentário do motivo e do card, e o digest fixo no kustomization;
+- semver (render): `allowTags: regexp:^0\.3\.9$` (versão exata) ou uma restrição no `imageName` (`:~0.3`), com o `newTag` no kustomization.
+
+Para desfazer, um PR que volta a restrição ao normal. O Updater retoma no ciclo seguinte ao sync do `image-updater-config` (force o refresh, como no item 2 do rollback).
+
+### Limpar o override vivo
+Com o write-back git, o override só aparece se alguém deu patch manual na Application (proibido no item 4 do rollback) ou se a app voltar ao write-back `argocd`. O root **não** limpa esse campo sozinho, porque ignora `/spec/source/kustomize/images`. Com o Git já coerente (PR de pausa + digest), rode `kubectl -n argocd patch app <app> --type json -p '[{"op":"remove","path":"/spec/source/kustomize/images"}]'`. Confira que `kubectl -n argocd get app <app> -o jsonpath='{.spec.source.kustomize}'` vem vazio e que a app continua Synced com o digest do Git. Registre no card quem deu o patch e por quê.
+
+### App com migração
+Voltar a imagem **não** desfaz migration. Um binário sqlx antigo num banco migrado falha no boot (VersionMissing).
+- Antes de dar merge no repo da app numa versão com migration: snapshot Longhorn `pre-<sha>-<data>` do PVC (CR `snapshots.longhorn.io` em `longhorn-system`, `spec.volume: <pvc-xxxx>`, `READYTOUSE=true`). Outra opção é pausar o Updater e fazer o deploy manual por PR.
+- Rollback com migration = PR de pausa + digest anterior **e** revert do snapshot com o volume detached (scale 0, revert no Longhorn, scale 1). Detalhes no runbook da app.
+- render (semver `~0.3`): minor novo traz migration por convenção; por isso o minor é travado no CR, e subir de minor é PR manual com snapshot.
+
+### Onboarding de app nova
+Pré-requisitos (travados por `TestImageUpdaterCRsFollowDesignRules` e `TestImageUpdaterCRScopeRejectsPlatformTargets`):
+1. A Application está em `apps/*.yaml`, no project `oci-workloads`, com fonte única Kustomize deste repo (sem `chart`/`helm`/`plugin`/`directory`).
+2. `manifests/<app>/kustomization.yaml` lista os recursos por allowlist e tem um `images[]` com o nome da imagem. O `deployment.yaml` fica só com `ghcr.io/vinny1892/<img>:<tag>`, sem digest. O primeiro PR deve render com **diff zero** (`kustomize build` antes e depois).
+3. A imagem fica em `ghcr.io/vinny1892/`, com arm64. Use semver com tag imutável (`~<minor>` em 0.x, `^<major>` em 1.x+) e `allowTags: regexp:^[0-9]+\.[0-9]+\.[0-9]+$`; `digest` só se a app publica em tag móvel. Nunca `latest`.
+4. O CR fica em `manifests/image-updater-config/<app>.yaml`, copiado do `render.yaml` ou do `bifrost.yaml`: `namePattern` exato, `method: git:secret:argocd/argocd-image-updater-git`, `branch: master`, `writeBackTarget: kustomization`, `platforms: [linux/arm64]`, sem `useAnnotations`, sem `pullRequest`.
+5. Um hook PostSync de smoke (Job com `BeforeHookCreation`) valida cada deploy. A falha dele vai para `on-sync-failed` → Alertmanager → Telegram. A conta de teste do smoke precisa de dono e de um procedimento de recriação; sem isso, o smoke fica vermelho e trava o deploy seguinte (t_7c19d013).
+6. Pacote privado: a credencial do ghcr vem do `registries.conf` (`pullsecret:argocd/ghcr-image-updater`); não ponha `pullSecret` no CR.
+7. PR `track: fast` (CR + kustomization + testes). Depois do merge, verifique: o 1º ciclo do Updater sem loop (`images_updated=0` ou um único commit), a app Synced/Healthy e a janela de 5 min.
+
 ## Riscos aceitos
 
 - O bifrost em `edge` vai para produção a cada merge, sem snapshot prévio automático.
-- Se uma Application for recriada, ela roda a imagem base do Git por cerca de 2 min.
+- Recriar uma Application não volta mais à imagem base: com o write-back git, o digest vivo está no Git. (No desenho original, com write-back `argocd`, a app rodava a imagem base por uns 2 min.)
 - A v1.4.1 está uma minor atrás da última release (v1.5.1), por causa do fix do #1926.
