@@ -30,4 +30,4 @@ configMapGenerator:
 images:
   - name: ghcr.io/vinny1892/bifrost
     newTag: edge
-    digest: sha256:33ae292e918a5b0578431114a51b1232415cec325650d05f74a4936047ba24b8
+    digest: sha256:ef15fb769cd1e1187ad401b7f4fd595ac443bcf462cfd2585342cbccb8d66b37
