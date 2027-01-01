@@ -32,7 +32,17 @@ O cluster roda o chart `argo-cd` 10.20.12, que instala o Argo CD v3.6.6. A v1.4.
 
 ### RBAC
 
-`createClusterRoles: false`: o Updater ganha só Role e RoleBinding em `argocd`, com leitura de secrets e configmaps, patch em `applications` e gestão de `imageupdaters`. Ele não tem ClusterRole. Webhook, Service de métricas e Ingress ficam desligados.
+`createClusterRoles: false` e `rbac.enabled: false`: o Updater não tem ClusterRole, e a Role principal é a nossa (`manifests/argocd-image-updater/rbac.yaml`), não a do chart. A do chart 1.5.4 dava get/list/watch em **todos** os secrets e configmaps de `argocd` e patch/update em todas as Applications, o que equivale a admin do Argo se o pod for comprometido (QA t_34d6bc8a; Troia t_52ff7cea apontou o patch no root `k3s-oci-apps`). A Role própria, derivada do código da v1.4.1 (t_62ff2b2d):
+
+- `secrets`: só `get`, com `resourceNames: [ghcr-image-updater, argocd-image-updater-git]`. A v1.4.1 lê Secret só por `Secrets(ns).Get(nome)`, sem cache. Sem list/watch, que ignoram `resourceNames`;
+- `applications`: get/list/watch. O write-back git não escreve na Application. `update` só existe no write-back `argocd`, que por isso os testes recusam;
+- `imageupdaters`: get/list/watch/update; `imageupdaters/status`: get/update; `imageupdaters/finalizers`: update. `events`: create. Nada de configmaps.
+
+Secret novo (outro registry, outra chave) entra no `resourceNames` no mesmo PR. `TestImageUpdaterReferencedSecretsAreGranted` cobra isso, e `TestImageUpdaterRBACSecretsOnlyByName` renderiza chart + manifests e recusa secrets sem nome, list/watch, curinga e escrita em Applications.
+
+**Pendência (t_b82b42c6):** a Role de leader-election do chart é incondicional e ainda dá CRUD em configmaps de `argocd` (inclui `argocd-rbac-cm`). A v1.4.1 usa `leases`, então não precisa dela. A correção exige parar de consumir o chart direto e está em decisão de desenho.
+
+Webhook, Service de métricas e Ingress ficam desligados.
 
 ## Write-back `git` direto no `master` (decisão do Vinícius)
 
@@ -69,7 +79,7 @@ Um arquivo por app em `manifests/image-updater-config/<app>.yaml`. Regras travad
 - `imageName` sempre em `ghcr.io/vinny1892/`.
 - `allowTags` sempre com o prefixo `regexp:`.
 - `platforms: [linux/arm64]`, mas o filtro **só vale na estratégia `digest`** (bifrost). Na v1.4.1, com `semver` o `GetTags` (`registry-scanner/pkg/registry/registry.go`, linha 104) sai pelo atalho sem buscar manifesto, e `WantsPlatform` só roda no `TagMetadata`: o Updater aceita a tag `X.Y.Z` mesmo que a imagem não tenha arm64. No render-server, quem protege é a convenção de build do repo render-worker (o `release.yml` publica toda tag `v*` em `linux/amd64,linux/arm64`), não o CR. Mudar isso lá sem trocar a estratégia aqui deixa o Updater subir imagem sem arm64. O campo fica no CR por uniformidade e para valer se a estratégia mudar.
-- Write-back `argocd`, ou `git`/`git:repocreds`/`git:secret:argocd/<secret>` só no infra-iac, branch `master`, com `writeBackTarget` vazio, `kustomization` ou `kustomization:<p>` que resolva para o **path da própria app** (semântica do `parseKustomizeBase` da v1.4.1: relativo ao path da app, `/` = raiz do repo). Nunca `helmvalues:` nem arquivo arbitrário: a deploy key tem bypass do ruleset do master, e este teste é o que impede um CR de commitar em manifest de plataforma. O `<secret>` tem de ser um nome DNS-1123 válido e não vazio. `gitConfig.pullRequest` (modo PR) é recusado, porque o desenho aprovado é commit direto no master; adotá-lo é decisão de plataforma.
+- Write-back só `git:secret:argocd/argocd-image-updater-git` (t_62ff2b2d: `argocd`, que também é o default do method vazio, precisa de update em Applications; `git`/`git:repocreds` lê os repo secrets do Argo com list/watch; outro Secret fica fora do `resourceNames`. Todos dariam `forbidden` em runtime), só no infra-iac, branch `master`, com `writeBackTarget` vazio, `kustomization` ou `kustomization:<p>` que resolva para o **path da própria app** (semântica do `parseKustomizeBase` da v1.4.1: relativo ao path da app, `/` = raiz do repo). Nunca `helmvalues:` nem arquivo arbitrário: a deploy key tem bypass do ruleset do master, e este teste é o que impede um CR de commitar em manifest de plataforma. O `<secret>` tem de ser um nome DNS-1123 válido e não vazio. `gitConfig.pullRequest` (modo PR) é recusado, porque o desenho aprovado é commit direto no master; adotá-lo é decisão de plataforma.
 - Sem `useAnnotations` (legado) e sem `latest`.
 - `config.watch.namespaces` proibido nos values (`TestImageUpdaterWatchesOnlyItsNamespace`): com `createClusterRoles: false` o controller entraria em crashloop.
 - Configuração em uso (t_2e5798aa): `git:secret:argocd/argocd-image-updater-git`, com `writeBackTarget: kustomization` e branch `master`.
