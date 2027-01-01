@@ -308,9 +308,15 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: argocd
+  # VAP/Binding (t_49987ae2, B1): a trava de escopo dos CRs ImageUpdater na
+  # admissao mora aqui, fora do project dos CRs (oci-image-updater-config).
   clusterResourceWhitelist:
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
   namespaceResourceWhitelist:
     - group: ""
       kind: ConfigMap
@@ -324,6 +330,9 @@ spec:
       kind: RoleBinding
     - group: external-secrets.io
       kind: ExternalSecret
+    # Egress do controller (t_49987ae2, A1).
+    - group: networking.k8s.io
+      kind: NetworkPolicy
   namespaceResourceBlacklist:
     - group: argoproj.io
       kind: Application

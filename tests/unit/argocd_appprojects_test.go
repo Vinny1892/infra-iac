@@ -73,9 +73,9 @@ func TestOCIArgoCDApplicationsUseRestrictedProjects(t *testing.T) {
 		"oci-storage":          {namespaces: []string{"longhorn-system"}, clusterKinds: []string{"/Namespace", "apiextensions.k8s.io/CustomResourceDefinition", "rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding", "scheduling.k8s.io/PriorityClass", "storage.k8s.io/StorageClass"}},
 		"oci-honeypot":         {namespaces: []string{"honeypot"}, clusterKinds: []string{"/Namespace", "admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding"}},
 		"oci-workloads":        {namespaces: []string{"ai-memory", "bifrost", "fortuna", "mcp", "render", "teamspeak"}, clusterKinds: []string{"/Namespace"}},
-		// Image Updater: so a CRD no cluster (createClusterRoles=false) e nada
-		// de cluster para os CRs ImageUpdater.
-		"oci-image-updater":        {namespaces: []string{"argocd"}, clusterKinds: []string{"apiextensions.k8s.io/CustomResourceDefinition"}},
+		// Image Updater: a CRD e a VAP de escopo dos CRs (t_49987ae2, B1) no
+		// cluster (createClusterRoles=false) e nada de cluster para os CRs.
+		"oci-image-updater":        {namespaces: []string{"argocd"}, clusterKinds: []string{"admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding", "apiextensions.k8s.io/CustomResourceDefinition"}},
 		"oci-image-updater-config": {namespaces: []string{"argocd"}},
 	}
 
