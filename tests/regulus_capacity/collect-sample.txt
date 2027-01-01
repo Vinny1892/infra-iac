@@ -1,0 +1,96 @@
+now 1798768649.961940330
+boot_id e6e8bc34-756a-4863-ac68-2fdaab2bb74d
+btime 1797375054
+mem MemTotal 8103124
+mem MemFree 230856
+mem MemAvailable 2609992
+mem SwapTotal 0
+mem SwapFree 0
+mem Dirty 5248
+mem Writeback 0
+mem Shmem 12772
+psi cpu some 207437768290
+psi cpu full 0
+psi io some 69776855921
+psi io full 28723729382
+psi memory some 2068256383
+psi memory full 759051751
+cpu 53650985 77140 20741563 186790598 5446100 0 3963646 2947836
+vm workingset_refault_anon 0
+vm workingset_refault_file 283967062
+vm pswpin 0
+vm pswpout 0
+vm allocstall_normal 4028
+vm pgmajfault 1542060
+vm pgscan_direct 768854
+vm oom_kill 0
+k3s_unit 2515480 0
+k3s_proc VmRSS 1749752
+k3s_proc RssAnon 1643360
+k3s_proc RssFile 106392
+k3s_proc VmSwap 0
+k3s_start 139075952
+k3s_cg memory.current 2495410176
+k3s_cg memory.swap.current 0
+k3s_cg anon 1991979008
+k3s_cg file 380198912
+k3s_cg inactive_file 214687744
+k3s_cg active_file 160591872
+k3s_cg workingset_refault_file 5727073
+kubepods swap.max max
+kubepods swap.current 0
+rediscover 1
+wl vmsingle path kubepods-burstable.slice/kubepods-burstable-pod6c89faf7_d847_4240_bb53_82073274ddf2.slice/cri-containerd-d5c7766246baa2800d13995536e3a76be231744570ba9cafc2ee1ef3ab5831da.scope
+wl vmsingle memory.current 863723520
+wl vmsingle memory.peak 1073741824
+wl vmsingle memory.swap.current 0
+wl vmsingle memory.swap.max 0
+wl vmsingle memory.max 1073741824
+wl vmsingle anon 701325312
+wl vmsingle file 151879680
+wl vmsingle inactive_file 123105280
+wl vmsingle active_file 28774400
+wl vmsingle workingset_refault_anon 0
+wl vmsingle workingset_refault_file 3924877
+wl vmsingle ev_high 0
+wl vmsingle ev_max 64
+wl vmsingle ev_oom 0
+wl vmsingle ev_oom_kill 0
+wl vmsingle cpu_usage_usec 56150411643
+wl argocd-application-controller path kubepods-besteffort.slice/kubepods-besteffort-pod12603bb0_cb32_4146_94f5_e388e6c6e565.slice/cri-containerd-34b01690d300618a772f69f573b08313e7509c46564fb49bb24ab304d77a09d9.scope
+wl argocd-application-controller memory.current 451018752
+wl argocd-application-controller memory.peak 1114112000
+wl argocd-application-controller memory.swap.current 0
+wl argocd-application-controller memory.swap.max 0
+wl argocd-application-controller memory.max max
+wl argocd-application-controller anon 378044416
+wl argocd-application-controller file 67575808
+wl argocd-application-controller inactive_file 34418688
+wl argocd-application-controller active_file 33173504
+wl argocd-application-controller workingset_refault_anon 0
+wl argocd-application-controller workingset_refault_file 1597121
+wl argocd-application-controller ev_high 0
+wl argocd-application-controller ev_max 0
+wl argocd-application-controller ev_oom 0
+wl argocd-application-controller ev_oom_kill 0
+wl argocd-application-controller cpu_usage_usec 26456129592
+wl ai-memory path kubepods-burstable.slice/kubepods-burstable-podf37f8e2e_b914_4f79_97c2_c3b31434ec4a.slice/cri-containerd-71324bbfe0e33e041e019c0c4705e5970627eb81c5d9a15ad05dcd1249b6792f.scope
+wl ai-memory memory.current 922898432
+wl ai-memory memory.peak 1468653568
+wl ai-memory memory.swap.current 0
+wl ai-memory memory.swap.max 0
+wl ai-memory memory.max 1610612736
+wl ai-memory anon 410718208
+wl ai-memory file 467517440
+wl ai-memory inactive_file 320339968
+wl ai-memory active_file 147177472
+wl ai-memory workingset_refault_anon 0
+wl ai-memory workingset_refault_file 13357002
+wl ai-memory ev_high 0
+wl ai-memory ev_max 0
+wl ai-memory ev_oom 0
+wl ai-memory ev_oom_kill 0
+wl ai-memory cpu_usage_usec 65881989706
+journal_rc 0
+journal compact=5
+end 1
