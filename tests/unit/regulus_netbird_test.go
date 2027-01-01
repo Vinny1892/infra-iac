@@ -4,6 +4,7 @@ package unit
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -77,9 +78,74 @@ func TestRegulusNetbirdACL(t *testing.T) {
 			t.Fatalf("unexpected rule: %+v", r)
 		}
 	}
-	for _, args := range [][]string{{"policy", "samepeer", "samepeer"}, {"policy", "All", "examplereg"}} {
+	// Format-only validation: "All"/"Bad-ID!"/short values are rejected because of
+	// their shape, not because they are the All group. The real All group ID is a
+	// lowercase xid and passes this check (asserted below); exclusivity is proven
+	// only by the runbook read-back (one peer per group, by ID).
+	for _, args := range [][]string{{"policy", "samepeer", "samepeer"}, {"policy", "All", "examplereg"}, {"policy", "Bad-ID!", "examplereg"}, {"policy", "short", "examplereg"}} {
 		if _, err := netbirdRender(t, args...); err == nil {
-			t.Errorf("accepted invalid groups: %v", args)
+			t.Errorf("accepted malformed or equal group IDs: %v", args)
 		}
+	}
+	if out, err := netbirdRender(t, "policy", "cq5b3o2k3nfc73f4h0kg", "examplereg"); err != nil {
+		t.Fatalf("xid-shaped ID (as the All group has) must pass format check; render is not an All-group guard: %v: %s", err, out)
+	}
+}
+
+func netbirdFile(t *testing.T, parts ...string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(append([]string{"..", ".."}, parts...)...))
+	if err != nil {
+		t.Fatalf("cannot read %v: %v", parts, err)
+	}
+	return string(b)
+}
+
+// B1 (t_e846fcac): NetBird 0.86.1 defaults state to /var/lib/netbird and imports
+// legacy /etc/netbird/config.json (and /etc/wiretrustee via handleRebrand) on
+// first start; the unit and runbook must isolate state and refuse legacy leftovers.
+func TestRegulusNetbirdStateIsolation(t *testing.T) {
+	unit := netbirdFile(t, "oci", "tenancy", "regulus", "us_ashburn_1", "applications", "compute", "vm", "netbird", "netbird-regulus.service")
+	service := unit[strings.Index(unit, "[Service]"):]
+	for _, line := range []string{
+		"Environment=NB_STATE_DIR=/var/lib/netbird-regulus NB_RUNTIME_DIR=/run/netbird-regulus",
+		"StateDirectory=netbird-regulus",
+		"RuntimeDirectory=netbird-regulus",
+		"--config /var/lib/netbird-regulus/default.json",
+		"--daemon-addr unix:///run/netbird-regulus/control.sock",
+	} {
+		if !strings.Contains(service, "\n"+line) && !strings.Contains(service, " "+line) {
+			t.Errorf("unit [Service] missing %q", line)
+		}
+	}
+	for _, line := range []string{"AssertPathExists=!/etc/netbird/config.json", "AssertPathExists=!/etc/wiretrustee/config.json"} {
+		if !strings.Contains(unit[:strings.Index(unit, "[Service]")], "\n"+line+"\n") {
+			t.Errorf("unit [Unit] missing %q", line)
+		}
+	}
+	for _, l := range strings.Split(unit, "\n") {
+		if strings.HasPrefix(l, "Environment") && strings.Contains(l, "NB_DNS_STATE_FILE") {
+			t.Error("NB_DNS_STATE_FILE would move state.json out of NB_STATE_DIR")
+		}
+	}
+	doc := netbirdFile(t, "docs", "NETBIRD-REGULUS.md")
+	start := strings.Index(doc, "# na Regulus, como root")
+	if start < 0 {
+		t.Fatal("install block not found in runbook")
+	}
+	block := doc[start:]
+	block = block[:strings.Index(block, "```")]
+	precheck := strings.Index(block, "for p in ")
+	install := strings.Index(block, "install ")
+	if precheck < 0 || install < 0 || precheck > install {
+		t.Fatal("legacy-state precheck must run before any install step")
+	}
+	for _, p := range []string{"/etc/netbird ", "/etc/wiretrustee ", "/var/lib/netbird ", "/var/run/netbird ", "/run/netbird ", "/var/lib/netbird-regulus "} {
+		if !strings.Contains(block[precheck:install], p) {
+			t.Errorf("install precheck does not abort on %s", strings.TrimSpace(p))
+		}
+	}
+	if !strings.Contains(block[precheck:install], "exit 1") {
+		t.Error("install precheck must abort")
 	}
 }

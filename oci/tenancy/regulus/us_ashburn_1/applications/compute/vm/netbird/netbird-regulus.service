@@ -6,6 +6,11 @@ After=network-online.target nftables.service
 Conflicts=nftables.service
 AssertHost=vm-regulus-vnic
 AssertFileIsExecutable=/usr/local/libexec/netbird-regulus-0.86.1
+# NetBird 0.86.1 `service run` imports legacy identities on first start even
+# with NB_STATE_DIR: handleRebrand copies /etc/wiretrustee -> /etc/netbird and
+# CopyDefaultProfileIfNotExists copies /etc/netbird/config.json into --config.
+AssertPathExists=!/etc/netbird/config.json
+AssertPathExists=!/etc/wiretrustee/config.json
 
 [Service]
 Type=simple
@@ -14,6 +19,9 @@ RuntimeDirectory=netbird-regulus
 RuntimeDirectoryMode=0700
 StateDirectory=netbird-regulus
 StateDirectoryMode=0700
+# Without these, state.json/active_profile.json/profiles.v1/resolv.conf go to
+# /var/lib/netbird and RestoreResidualState touches another instance's state.
+Environment=NB_STATE_DIR=/var/lib/netbird-regulus NB_RUNTIME_DIR=/run/netbird-regulus
 ExecStartPre=/usr/local/libexec/regulus-netbird-guard close
 ExecStart=/usr/local/libexec/netbird-regulus-0.86.1 --daemon-addr unix:///run/netbird-regulus/control.sock --log-file console --log-level warn service run --config /var/lib/netbird-regulus/default.json --disable-networks --disable-profiles
 ExecStopPost=/usr/local/libexec/regulus-netbird-guard close

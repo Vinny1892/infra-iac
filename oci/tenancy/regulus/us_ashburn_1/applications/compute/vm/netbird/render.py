@@ -61,6 +61,8 @@ table inet {TABLE} {{
 
 
 def policy(pc_group, regulus_group, enabled):
+    # Shape check only: the tenant's All group also has a lowercase xid ID and
+    # passes. Membership (exactly one peer per group) is proven by read-back.
     if pc_group == regulus_group or not all(
         re.fullmatch(r'[a-z0-9]{8,64}', group) for group in (pc_group, regulus_group)
     ):
