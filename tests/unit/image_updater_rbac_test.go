@@ -78,7 +78,7 @@ func imageUpdaterRBACDocs(t *testing.T) []map[string]any {
 	return docs
 }
 
-func strList(v any) []string {
+func rbacStrList(v any) []string {
 	items, _ := v.([]any)
 	out := make([]string, 0, len(items))
 	for _, i := range items {
@@ -130,8 +130,8 @@ func imageUpdaterRBACViolations(docs []map[string]any) []string {
 		rules, _ := dig(d, "rules").([]any)
 		for i, r := range rules {
 			where := fmt.Sprintf("Role %s regra %d", name, i)
-			groups, resources, verbs := strList(dig(r, "apiGroups")), strList(dig(r, "resources")), strList(dig(r, "verbs"))
-			names := strList(dig(r, "resourceNames"))
+			groups, resources, verbs := rbacStrList(dig(r, "apiGroups")), rbacStrList(dig(r, "resources")), rbacStrList(dig(r, "verbs"))
+			names := rbacStrList(dig(r, "resourceNames"))
 			if slices.Contains(groups, "*") || slices.Contains(resources, "*") || slices.Contains(verbs, "*") {
 				errf("%s: curinga em %v/%v/%v", where, groups, resources, verbs)
 			}
@@ -257,7 +257,7 @@ func TestImageUpdaterRBACSecretsOnlyByName(t *testing.T) {
 	for _, d := range cp {
 		if d["kind"] == "Role" && dig(d, "metadata", "name") == imageUpdaterSA {
 			for _, r := range d["rules"].([]any) {
-				if slices.Contains(strList(dig(r, "resources")), "secrets") {
+				if slices.Contains(rbacStrList(dig(r, "resources")), "secrets") {
 					r.(map[string]any)["resourceNames"] = []any{imageUpdaterGhcrSecret}
 				}
 			}
@@ -305,8 +305,8 @@ func TestImageUpdaterReferencedSecretsAreGranted(t *testing.T) {
 			continue
 		}
 		for _, r := range dig(d, "rules").([]any) {
-			if slices.Contains(strList(dig(r, "resources")), "secrets") {
-				granted = append(granted, strList(dig(r, "resourceNames"))...)
+			if slices.Contains(rbacStrList(dig(r, "resources")), "secrets") {
+				granted = append(granted, rbacStrList(dig(r, "resourceNames"))...)
 			}
 		}
 	}
