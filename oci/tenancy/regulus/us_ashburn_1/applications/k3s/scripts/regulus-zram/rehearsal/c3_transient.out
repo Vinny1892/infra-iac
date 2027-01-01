@@ -1,0 +1,7 @@
+02:02:13 T5 criada: MemoryMax=1500000000 MemorySwapMax=infinity FragmentPath=/run/user/10000/systemd/transient/c3kubepods.slice Transient=yes  cg.swap.max=max
+02:02:13 T5 com filho: cg.swap.max=max
+02:02:13 T5 apos drop-in+reload: MemorySwapMax=0 DropInPaths=/opt/data/.config/systemd/user/c3kubepods.slice.d/99-noswap.conf Transient=yes  cg.swap.max=0
+02:02:13 T5 apos SetUnitProperties(MemoryMax): MemoryMax=1400000000 cg.swap.max=0
+02:02:13 T5 CASE sandbox swap=infinity sob guard: peak_scope_swap=0 result=oom-kill slice.swap.current=0
+02:02:14 T5 apos 2o reload: cg.swap.max=0
+02:02:14 fim

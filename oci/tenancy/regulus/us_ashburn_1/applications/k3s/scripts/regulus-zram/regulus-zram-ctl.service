@@ -1,0 +1,12 @@
+# Instalado por deploy.sh zram-ctl (t_c0b5a66b). Somente vm-regulus.
+# Oneshot SEM ExecStop: parar/desabilitar/remover esta unit nao desliga swap.
+[Unit]
+Description=Controlador declarativo do zram host-only da Regulus (swapoff guardado)
+After=local-fs.target
+ConditionPathExists=/etc/regulus-zram/desired.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/regulus-zram-ctl reconcile
+Nice=-5
+TimeoutStartSec=15min

@@ -1353,8 +1353,65 @@ upgrade_k3s_node() {
   echo "OK: $node em $version, gates verdes.${snapshot_dir:+ Snapshot: $snapshot_dir}"
 }
 
+# Controlador declarativo do zram host-only (t_c0b5a66b). SO vm-regulus: a
+# danebola esta vedada e esta funcao nem resolve o IP dela.
+#
+#   install   -> grava /etc/regulus-zram/desired.env (do git), o ctl, as units e
+#                o guard kubepods.slice MemorySwapMax=0; habilita o timer e roda
+#                um reconcile. Com o desired.env do repo (ZRAM_STATE=absent) o
+#                resultado e `state=idle`: nada de swap e criado.
+#   uninstall -> so se `regulus-zram-ctl uninstall-check` passar (nenhum device
+#                nosso em /proc/swaps). Nunca faz swapoff: quem drena e o ramo
+#                guardado do ctl, declarando ZRAM_STATE=absent antes.
+#
+# Revert de uma ativacao = PR com ZRAM_STATE=absent + `deploy.sh zram-ctl`.
+# Nada aqui para/remove swap unit (nao existe) nem chama swapoff.
+# Instalar e mudanca de producao: exige gate Leo + revisao Troia (root no host).
+install_zram_ctl() {
+  local action="${1:-install}" vm_ip port dir payload
+  dir="$SCRIPT_DIR/scripts/regulus-zram"
+  vm_ip=$( (cd "$OCI_UNIT_DIR/applications/compute/vm" && get_vm_ip) )
+  if [ -z "${vm_ip:-}" ]; then
+    echo "ERROR: IP da vm-regulus indisponivel; a unit tem state?"
+    exit 1
+  fi
+  prepare_known_host "$vm_ip" "$REGULUS_SSH_HOST_KEY_SHA256" REGULUS
+  port=$(detect_ssh_port "$vm_ip")
+  if [ "$action" = uninstall ]; then
+    ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" "sudo bash -s" <<'REMOTE'
+set -euo pipefail
+/usr/local/sbin/regulus-zram-ctl uninstall-check
+systemctl disable --now regulus-zram-ctl.timer
+rm -f /etc/systemd/system/regulus-zram-ctl.timer /etc/systemd/system/regulus-zram-ctl.service \
+      /usr/local/sbin/regulus-zram-ctl /etc/regulus-zram/desired.env
+systemctl daemon-reload
+echo "regulus-zram-ctl removido; guard kubepods.slice mantido (remocao e decisao separada)"
+REMOTE
+    return
+  fi
+  payload=$(tar -C "$dir" -czf - regulus-zram-ctl regulus-zram-ctl.service regulus-zram-ctl.timer \
+    desired.env kubepods-noswap.conf | base64 -w0)
+  ssh -i "$SSH_KEY" -p "$port" $SSH_OPTS "$SSH_USER@$vm_ip" \
+    "printf '%s' '$payload' | base64 --decode > /tmp/regulus-zram.tgz && sudo bash -s" <<'REMOTE'
+set -euo pipefail
+[ "$(hostname -s)" != danebola ] || { echo "ERROR: danebola vedada" >&2; exit 1; }
+t=$(mktemp -d); tar -C "$t" -xzf /tmp/regulus-zram.tgz; rm -f /tmp/regulus-zram.tgz
+install -m 755 "$t/regulus-zram-ctl" /usr/local/sbin/regulus-zram-ctl
+install -d -m 755 /etc/regulus-zram /etc/systemd/system/kubepods.slice.d
+install -m 644 "$t/desired.env" /etc/regulus-zram/desired.env
+install -m 644 "$t/regulus-zram-ctl.service" "$t/regulus-zram-ctl.timer" /etc/systemd/system/
+install -m 644 "$t/kubepods-noswap.conf" /etc/systemd/system/kubepods.slice.d/90-regulus-noswap.conf
+rm -rf "$t"
+systemctl daemon-reload
+[ "$(cat /sys/fs/cgroup/kubepods.slice/memory.swap.max)" = 0 ] || { echo "ERROR: guard de pods nao ficou efetivo" >&2; exit 1; }
+systemctl enable --now regulus-zram-ctl.timer
+systemctl start regulus-zram-ctl.service
+/usr/local/sbin/regulus-zram-ctl status
+REMOTE
+}
+
 usage() {
-  echo "Usage: $0 [--use-mercurio-key] [deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy]"
+  echo "Usage: $0 [--use-mercurio-key] [deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy|zram-ctl|zram-ctl-uninstall]"
   echo "       $0 [--use-mercurio-key] upgrade-k3s --node <regulus|danebola>"
   echo "       $0 [--use-mercurio-key] rollback-k3s --node <regulus|danebola> [--restore-datastore <dir>]"
   echo ""
@@ -1428,7 +1485,7 @@ while [ "$#" -gt 0 ]; do
       fi
       export K3S_ONEPASSWORD_SERVICE_ACCOUNT_TOKEN="$OP_SERVICE_ACCOUNT_TOKEN"
       ;;
-    deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy|upgrade-k3s|rollback-k3s)
+    deploy|configure-hosts|ssh-crypto|flannel-wireguard|helms-only|verify|destroy|upgrade-k3s|rollback-k3s|zram-ctl|zram-ctl-uninstall)
       if [ "$MODE_SET" = true ]; then
         echo "ERROR: informe apenas um modo de execucao."
         usage
@@ -1555,6 +1612,16 @@ case "$MODE" in
     preflight_check
     prepare_ssh_key
     upgrade_k3s_node "$K3S_NODE" rollback "$RESTORE_DATASTORE_DIR"
+    ;;
+  zram-ctl)
+    preflight_check
+    prepare_ssh_key
+    install_zram_ctl install
+    ;;
+  zram-ctl-uninstall)
+    preflight_check
+    prepare_ssh_key
+    install_zram_ctl uninstall
     ;;
   *)
     usage
