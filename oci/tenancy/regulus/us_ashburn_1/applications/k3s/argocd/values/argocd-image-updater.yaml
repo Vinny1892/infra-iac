@@ -27,8 +27,14 @@ image:
 # ClusterRole com patch em Applications de qualquer namespace; aqui as
 # Applications e os CRs ImageUpdater vivem todos em argocd.
 createClusterRoles: false
+# A Role do chart (templates/rbac.yaml, fixa, sem value de regras) da
+# get/list/watch em TODOS os secrets e configmaps de argocd: argocd-secret
+# (server.secretkey forja JWT do Argo), repo creds, notifications. Reprovado no
+# QA t_34d6bc8a. A Role propria fica em manifests/argocd-image-updater/rbac.yaml:
+# secrets so `get` por resourceNames. A Role de leader-election do chart e
+# incondicional e continua.
 rbac:
-  enabled: true
+  enabled: false
 
 # Sem webhook, sem metrics Service, sem Ingress: nada exposto.
 service:
