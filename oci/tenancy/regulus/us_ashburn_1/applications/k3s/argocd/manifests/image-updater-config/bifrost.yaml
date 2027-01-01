@@ -29,5 +29,9 @@ spec:
           imageName: ghcr.io/vinny1892/bifrost:edge
           commonUpdateSettings:
             updateStrategy: digest
+            # PAUSADO (drill de rollback t_b8e3a37b): ignora toda tag, inclusive
+            # :edge, para o Updater nao reaplicar o digest novo. Despausar =
+            # remover esta linha.
+            ignoreTags: ["*"]
             platforms:
               - linux/arm64
