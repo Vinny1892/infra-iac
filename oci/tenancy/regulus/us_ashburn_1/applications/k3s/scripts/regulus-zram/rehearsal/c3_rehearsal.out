@@ -1,0 +1,18 @@
+02:01:31 kernel 6.17.0-1007-oracle swaps: /dev/zram0 used=660960KiB 
+02:01:31 delegated: cpu memory pids
+02:01:39 CASE ctrl slice=c3ctl.slice scope.MemorySwapMax=infinity slice.swap.max=max peak_scope_swap=105676800 result=success exit=0
+    allocated 160 MiB
+    touched 40960 pages ok
+02:01:40 CASE t1 slice=c3guard.slice scope.MemorySwapMax=infinity slice.swap.max=0 peak_scope_swap=0 result=oom-kill exit=9
+    c3-t1.service: Failed with result 'oom-kill'.
+02:01:40 T1 drop-in efetivo: MemorySwapMax=0 DropInPaths=/opt/data/.config/systemd/user/c3guard.slice.d/50-noswap.conf Transient=no 
+02:01:40 T2 antes: c3late.slice swap.max=max transient=no
+02:01:40 T2 depois do daemon-reload: swap.max=0 unit=0
+02:01:41 CASE t2 slice=c3late.slice scope.MemorySwapMax=infinity slice.swap.max=0 peak_scope_swap=0 result=oom-kill exit=9
+    c3-t2.service: Failed with result 'oom-kill'.
+02:01:42 CASE t3 slice=c3ctl.slice scope.MemorySwapMax=0 slice.swap.max=max peak_scope_swap=0 result=oom-kill exit=9
+    c3-t3.service: Failed with result 'oom-kill'.
+02:01:42 T4 revert guard: c3late.slice swap.max=max unit=infinity
+02:01:42 T4 swaps antes: /dev/zram0 used=660952KiB 
+02:01:42 T4 swaps depois: /dev/zram0 used=660952KiB 
+02:01:43 fim; swaps: /dev/zram0 used=660948KiB 

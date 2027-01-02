@@ -1,0 +1,12 @@
+# Instalado por deploy.sh zram-ctl (t_c0b5a66b). Leitura a cada ~60 s (a guarda exige 50..90 s entre leituras).
+[Unit]
+Description=Reconcilia o zram da Regulus a cada 60 s
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60s
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

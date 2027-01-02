@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# regulus-zram-ctl — controlador declarativo do zram host-only da vm-regulus
+# (t_c0b5a66b, entrega 2: rollback sem humano). Roda como root pelo
+# regulus-zram-ctl.timer a cada 60 s. NUNCA na danebola.
+#
+# Fonte da verdade: /etc/regulus-zram/desired.env, entregue pelo
+# `deploy.sh zram-ctl` a partir do git. Default do repo: ZRAM_STATE=absent.
+#
+# Regras que este script garante (e que o teste cobre):
+#  1. Revert nao faz swapoff implicito. O device zram NAO e uma swap unit do
+#     systemd nem vem do zram-generator: parar/desabilitar/remover qualquer
+#     unit ou config nao desliga o swap. Este service e oneshot sem ExecStop.
+#     O unico caminho para swapoff e o ramo `absent` abaixo, guardado.
+#  2. swapoff so do device que ESTE controlador criou NESTE boot
+#     (/run/regulus-zram/device, tmpfs), nunca `swapoff -a`, nunca reset/reboot
+#     sob pressao.
+#  3. Guarda: MemAvailable >= swap_usado_logico + RESERVE_MIB (1536) em
+#     STABLE_READS (5) leituras consecutivas espacadas de 50..90 s, mais uma
+#     releitura imediatamente antes do swapoff. Uma leitura ruim zera a serie.
+#  4. Aborto sem humano: com o device ativo, guard de pods perdido
+#     (kubepods.slice memory.swap.max != 0), swap em pod (swap.current > 0) ou
+#     swap-in sustentado grava /var/lib/regulus-zram/abort (persistente: reboot
+#     nao rearma) e o estado efetivo vira `absent` -- que so drena pelo caminho
+#     guardado da regra 3. So `clear-abort` remove o abort.
+#  5. Ativacao so com o guard de pods efetivo (memory.swap.max == 0).
+#  6. Numericos do desired.env: decimal 1..999999 sem zero a esquerda, senao
+#     default; pisos/tetos aplicados depois (config so aperta). Leituras do
+#     kernel invalidas bloqueiam o swapoff (fail-closed).
+#
+# Subcomandos: reconcile (default) | status | uninstall-check
+set -uo pipefail
+export LC_ALL=C
+
+R="${ZR_ROOT:-}"                       # prefixo para teste (fake root); vazio em producao
+NOW="${ZR_NOW:-$(date +%s)}"
+ETC="$R/etc/regulus-zram"
+VAR="$R/var/lib/regulus-zram"
+RUN="$R/run/regulus-zram"
+KP="$R/sys/fs/cgroup/kubepods.slice"
+# M2/M3 (Troia t_3bf212ea): vida de cada registro = vida do que ele descreve.
+#  - device rastreado em /run (tmpfs): o zram some no reboot e o registro junto;
+#    um zramN de terceiro depois do boot nunca e tratado como nosso.
+#  - abort em /var/lib (persistente): reboot NAO rearma; so `clear-abort` remove.
+DEVF="$RUN/device"
+ABORTF="$VAR/abort"
+
+log() { printf 'regulus-zram-ctl: %s\n' "$*" >&2; }
+
+clamp() {  # clamp <var> <min> <max>: so decimal validado chega aqui; 10# impede leitura octal
+  local v=$((10#${!1}))
+  [ "$v" -lt "$2" ] && v=$2
+  [ "$v" -gt "$3" ] && v=$3
+  printf -v "$1" '%s' "$v"
+}
+
+load_desired() {
+  ZRAM_STATE=absent ZRAM_SIZE_MIB=512 RESERVE_MIB=1536 STABLE_READS=5 READ_MIN_GAP=50 READ_MAX_GAP=90
+  SWAPIN_ABORT_PAGES_PER_MIN=256 SWAPIN_ABORT_READS=5 ZRAM_ALGO=zstd
+  if [ -r "$ETC/desired.env" ]; then
+    # so chaves conhecidas, so valores simples: o arquivo nao e executado
+    while IFS='=' read -r k v; do
+      case "$k" in
+        ZRAM_STATE) [[ "$v" =~ ^(present|absent)$ ]] && ZRAM_STATE=$v ;;
+        ZRAM_SIZE_MIB|RESERVE_MIB|STABLE_READS|READ_MIN_GAP|READ_MAX_GAP|SWAPIN_ABORT_PAGES_PER_MIN|SWAPIN_ABORT_READS)
+          # decimal sem zero a esquerda e com ate 6 digitos (M1, Troia t_3bf212ea):
+          # zero a esquerda seria octal no $(( )) e 20 digitos estouram o int do bash.
+          # Fora do formato = fica o default.
+          [[ "$v" =~ ^[1-9][0-9]{0,5}$ ]] && printf -v "$k" '%s' "$v" ;;
+        ZRAM_ALGO) [[ "$v" =~ ^(zstd|lz4|lzo-rle)$ ]] && ZRAM_ALGO=$v ;;
+      esac
+    done < "$ETC/desired.env"
+  fi
+  # pisos/tetos nao negociaveis do gate (t_caa17456): config so aperta, nunca afrouxa
+  clamp RESERVE_MIB 1536 999999
+  clamp STABLE_READS 5 30                      # guard.log guarda 50 linhas
+  clamp ZRAM_SIZE_MIB 64 1024
+  clamp READ_MIN_GAP 50 90
+  clamp READ_MAX_GAP "$READ_MIN_GAP" 90
+  clamp SWAPIN_ABORT_PAGES_PER_MIN 1 256
+  clamp SWAPIN_ABORT_READS 1 5
+}
+
+num() { [[ "$1" =~ ^[0-9]{1,15}$ ]] && printf '%s' "$((10#$1))"; }  # leitura do kernel; vazio se invalida
+mem_kib() { num "$(awk -v k="$1:" '$1==k{print $2; exit}' "$R/proc/meminfo")"; }
+swap_used_kib() {  # vazio = device fora de /proc/swaps
+  local u; u=$(awk -v d="/dev/$1" 'NR>1 && $1==d{print $4; exit}' "$R/proc/swaps")
+  [ -z "$u" ] && return 0
+  u=$(num "$u"); printf '%s' "${u:-999999999999}"  # presente mas ilegivel: assume muito usado (fail-closed)
+}
+ram_ok() {  # ram_ok <avail_kib> <used_kib>: MemAvailable >= usado + reserva; qualquer leitura invalida = nao
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  [ "$1" -ge $(( $2 + 10#$RESERVE_MIB * 1024 )) ] 2>/dev/null
+}
+guard_value() { cat "$KP/memory.swap.max" 2>/dev/null || echo missing; }
+pods_swap() { cat "$KP/memory.swap.current" 2>/dev/null || echo 0; }
+
+write_status() {
+  mkdir -p "$RUN"
+  { printf 'ts=%s\nstate=%s\neffective=%s\ndevice=%s\nguard=%s\n' "$NOW" "$1" "$EFF" "${DEV:-}" "$(guard_value)"
+    [ -f "$ABORTF" ] && printf 'abort=%s\n' "$(cat "$ABORTF")"
+    shift; for kv in "$@"; do printf '%s\n' "$kv"; done
+  } > "$RUN/status.tmp" && mv "$RUN/status.tmp" "$RUN/status"
+  chmod 644 "$RUN/status"
+}
+
+abort() {
+  mkdir -p "$VAR"
+  [ -f "$ABORTF" ] || { printf '%s %s\n' "$NOW" "$1" > "$ABORTF"; log "ABORT: $1 -> estado efetivo absent (drenagem guardada)"; }
+  EFF=absent
+}
+
+check_abort_triggers() {
+  local g ps cur n
+  g=$(guard_value)
+  [ "$g" = 0 ] || abort "guard_lost(kubepods.slice memory.swap.max=$g)"
+  ps=$(pods_swap)
+  # fail-closed: valor ilegivel conta como swap em pod
+  { [[ "$ps" =~ ^[0-9]{1,15}$ ]] && [ "$((10#$ps))" -eq 0 ]; } || abort "pod_swap(kubepods.slice memory.swap.current=$ps)"
+  # swap-in sustentado: pswpin por leitura (~60 s) acima do limiar em N leituras seguidas
+  cur=$(awk '$1=="pswpin"{print $2}' "$R/proc/vmstat")
+  mkdir -p "$VAR"
+  printf '%s %s\n' "$NOW" "$cur" >> "$VAR/swapin.log"
+  tail -n 30 "$VAR/swapin.log" > "$VAR/swapin.tmp" && mv "$VAR/swapin.tmp" "$VAR/swapin.log"
+  n=$(awk -v lim="$SWAPIN_ABORT_PAGES_PER_MIN" 'NR>1{ if ($2-p > lim) c++; else c=0 } {p=$2} END{print c+0}' "$VAR/swapin.log")
+  [ "$n" -ge "$SWAPIN_ABORT_READS" ] && abort "swapin_sustained($n leituras > $SWAPIN_ABORT_PAGES_PER_MIN paginas/min)"
+}
+
+guard_reads_ok() {  # ultimas STABLE_READS leituras: todas pass e espacamento valido
+  tail -n "$STABLE_READS" "$VAR/guard.log" 2>/dev/null | awk -v n="$STABLE_READS" -v lo="$READ_MIN_GAP" -v hi="$READ_MAX_GAP" '
+    { c++; if ($2 != "pass") bad=1; if (c>1) { g=$1-p; if (g<lo || g>hi) bad=1 } p=$1 }
+    END { exit !(c==n && !bad) }'
+}
+
+reconcile() {
+  load_desired
+  EFF=$ZRAM_STATE
+  [ -f "$ABORTF" ] && EFF=absent
+  rm -f "$VAR/device"   # registro legado (pre-M2) nunca e confiavel depois de um boot
+  DEV=$(cat "$DEVF" 2>/dev/null || true)
+  [[ -z "$DEV" || "$DEV" =~ ^zram[0-9]+$ ]] || { log "device rastreado invalido: $DEV"; write_status error "reason=bad_device_file"; return 1; }
+  local used=""
+  [ -n "$DEV" ] && used=$(swap_used_kib "$DEV")
+
+  if [ -n "$used" ]; then
+    check_abort_triggers
+  fi
+
+  if [ "$EFF" = present ]; then
+    if [ -n "$used" ]; then write_status active "used_kib=$used"; return 0; fi
+    if [ "$(guard_value)" != 0 ]; then
+      write_status blocked "reason=guard_not_effective"; log "ativacao recusada: kubepods.slice memory.swap.max=$(guard_value)"; return 0
+    fi
+    modprobe zram num_devices=0 2>/dev/null || modprobe zram || { write_status error "reason=modprobe"; return 1; }
+    local new
+    new=$(zramctl --find --size "${ZRAM_SIZE_MIB}M" --algorithm "$ZRAM_ALGO") || { write_status error "reason=zramctl_find"; return 1; }
+    new=${new#/dev/}
+    [[ "$new" =~ ^zram[0-9]+$ ]] || { write_status error "reason=zramctl_output"; return 1; }
+    if ! mkswap -q "/dev/$new" || ! swapon -p 100 "/dev/$new"; then
+      zramctl --reset "/dev/$new" 2>/dev/null
+      write_status error "reason=swapon"; return 1
+    fi
+    mkdir -p "$RUN" "$VAR"; printf '%s\n' "$new" > "$DEVF"; DEV=$new
+    : > "$VAR/guard.log"
+    write_status activated "size_mib=$ZRAM_SIZE_MIB"
+    log "ativado /dev/$new (${ZRAM_SIZE_MIB} MiB, $ZRAM_ALGO)"
+    return 0
+  fi
+
+  # ---- EFF=absent
+  if [ -z "$used" ]; then
+    if [ -n "$DEV" ] && [ -e "$R/sys/block/$DEV" ]; then
+      zramctl --reset "/dev/$DEV" 2>/dev/null || true   # device fora de /proc/swaps: reset seguro
+    fi
+    rm -f "$DEVF" "$VAR/guard.log"
+    DEV=""
+    write_status idle
+    return 0
+  fi
+
+  local avail need verdict
+  avail=$(mem_kib MemAvailable)
+  need=$(( used + 10#$RESERVE_MIB * 1024 ))
+  verdict=fail; ram_ok "$avail" "$used" && verdict=pass
+  mkdir -p "$VAR"
+  printf '%s %s %s %s\n' "$NOW" "$verdict" "$avail" "$used" >> "$VAR/guard.log"
+  tail -n 50 "$VAR/guard.log" > "$VAR/guard.tmp" && mv "$VAR/guard.tmp" "$VAR/guard.log"
+  if [ "$verdict" = fail ]; then
+    write_status draining_blocked "mem_available_kib=$avail" "need_kib=$need" "used_kib=$used"
+    log "swapoff adiado: MemAvailable ${avail:-ilegivel} KiB < usado ${used} + reserva $((10#$RESERVE_MIB*1024)) KiB"
+    return 0
+  fi
+  if ! guard_reads_ok; then
+    write_status draining_wait "reads_ok=$(tail -n "$STABLE_READS" "$VAR/guard.log" | awk '$2=="pass"{c++} END{print c+0}')/$STABLE_READS" "need_kib=$need"
+    return 0
+  fi
+  # releitura imediatamente antes da operacao (fail-closed: leitura invalida bloqueia)
+  avail=$(mem_kib MemAvailable); used=$(swap_used_kib "$DEV")
+  if ! ram_ok "$avail" "$used"; then
+    printf '%s fail %s %s\n' "$NOW" "${avail:-0}" "${used:-0}" >> "$VAR/guard.log"
+    write_status draining_blocked "reason=recheck"; return 0
+  fi
+  log "swapoff /dev/$DEV: MemAvailable ${avail} KiB >= ${used} + $((10#$RESERVE_MIB*1024)) KiB, $STABLE_READS leituras estaveis"
+  if ! swapoff "/dev/$DEV"; then
+    write_status swapoff_failed "used_kib=$(swap_used_kib "$DEV")"
+    log "swapoff falhou; device preservado, SEM reset"
+    return 1
+  fi
+  if [ -n "$(swap_used_kib "$DEV")" ]; then
+    write_status swapoff_failed "reason=still_in_proc_swaps"; return 1
+  fi
+  zramctl --reset "/dev/$DEV" || log "reset falhou (swap ja desligado)"
+  rm -f "$DEVF" "$VAR/guard.log"
+  write_status drained "device_was=$DEV"
+  return 0
+}
+
+case "${1:-reconcile}" in
+  reconcile) reconcile ;;
+  status) cat "$RUN/status" 2>/dev/null || echo "state=unknown" ;;
+  uninstall-check)
+    DEV=$(cat "$DEVF" 2>/dev/null || true)
+    if [ -n "$DEV" ] && [ -n "$(swap_used_kib "$DEV")" ]; then
+      echo "RECUSADO: /dev/$DEV ainda em /proc/swaps; declare ZRAM_STATE=absent e espere state=idle" >&2; exit 3
+    fi
+    echo ok ;;
+  clear-abort)
+    # Rearmar depois de um aborto e decisao (novo gate), nunca automatica; so com device fora do swap.
+    DEV=$(cat "$DEVF" 2>/dev/null || true)
+    if [ -n "$DEV" ] && [ -n "$(swap_used_kib "$DEV")" ]; then
+      echo "RECUSADO: drenagem ainda pendente em /dev/$DEV" >&2; exit 3
+    fi
+    rm -f "$ABORTF"; echo ok ;;
+  *) echo "uso: $0 [reconcile|status|uninstall-check|clear-abort]" >&2; exit 2 ;;
+esac
