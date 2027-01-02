@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore de teste semanal do backup do mercurio
+
+[Timer]
+OnCalendar=Sun *-*-* 06:07:00 UTC
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

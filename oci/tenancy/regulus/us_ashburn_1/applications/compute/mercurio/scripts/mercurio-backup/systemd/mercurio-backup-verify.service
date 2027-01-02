@@ -1,0 +1,19 @@
+# Restore de teste semanal (parecer t_785ee072): baixa o daily mais recente,
+# decifra com a identidade do 1Password, extrai em scratch, roda
+# PRAGMA integrity_check e compara a contagem de arquivos. Apaga o scratch.
+[Unit]
+Description=Restore de teste do backup do mercurio (scratch)
+Wants=network-online.target
+After=network-online.target mercurio-backup.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=OCI_CLI_AUTH=instance_principal
+Environment=OCI_BIN=%h/.local/bin/oci
+Environment=OP_BIN=/usr/local/bin/op
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=1h
+ExecStart=%h/.local/lib/mercurio-backup/mercurio-backup.sh verify

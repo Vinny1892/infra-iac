@@ -1,0 +1,16 @@
+# Instalado por install-mercurio-backup.sh (timer de usuario do hermes).
+[Unit]
+Description=Backup remoto do /opt/data do mercurio no OCI (lab-mercurio-backup)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=OCI_CLI_AUTH=instance_principal
+Environment=OCI_BIN=%h/.local/bin/oci
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=2h
+ExecStart=%h/.local/lib/mercurio-backup/mercurio-backup.sh backup
