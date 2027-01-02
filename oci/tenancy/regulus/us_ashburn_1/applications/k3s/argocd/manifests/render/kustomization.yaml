@@ -25,4 +25,4 @@ resources:
   - pvc.yaml
 images:
   - name: ghcr.io/vinny1892/render-server
-    newTag: 0.3.18
+    newTag: 0.3.19
